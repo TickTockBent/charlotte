@@ -9,6 +9,13 @@ This is Charlotte's canonical changelog — every release from v0.1.0 through th
 
 ## [Unreleased]
 
+Week of 2026-11-23: dependency maintenance. Lockfile bumps clear the last accepted risk, a `@hono/node-server` advisory, and a high `@modelcontextprotocol/node` advisory about unbounded HTTP request bodies and batches. No behavior changes.
+
+### Security
+
+- **Cleared: GHSA-frvp-7c67-39w9 (`@hono/node-server` < 2.0.5, moderate).** Path traversal in the package's `serve-static` handler on Windows hosts, through an encoded backslash. The package arrives through `@modelcontextprotocol/node`, and Charlotte never calls `serveStatic`. A Dependabot lockfile bump moves `@hono/node-server` from 1.19.17 to 2.1.8 ([#311](https://github.com/TickTockBent/charlotte/pull/311)). The advisory is removed from **Known accepted risks** in [Security](https://charlotte.mintlify.site/security), which is now empty.
+- **Cleared: GHSA-f897-62hf-6gxq (`@modelcontextprotocol/node` 2.0.0, high).** The SDK's HTTP transports put no limit on request body size or JSON-RPC batch length. This did not affect Charlotte: its HTTP mode already enforced both limits, and `/mcp` authenticates before the SDK reads the body. A probe of `/mcp` on the old versions got 413 for a 5 MiB body and 400 for a 101-message batch. Lockfile bump to 2.1.2, which moves `@modelcontextprotocol/server` and `@modelcontextprotocol/core` from 2.3.1 to 2.4.0; no source change ([#302](https://github.com/TickTockBent/charlotte/pull/302)).
+
 Week of 2026-10-26: Charlotte moves to Puppeteer 25.16 and Chrome for Testing 156, because Chrome 145 no longer receives security fixes. One breaking change: Charlotte now requires Node.js 22.12 or later. Chrome 156 reports forms and some accessible names differently, which changes output and element IDs on some pages, and double-clicks now send one extra `click` event. The upgrade clears both accepted `extract-zip` advisories, and a lockfile bump clears a `body-parser` advisory that was reachable in HTTP mode. Hand-written HTTP clients must now send the `MCP-Protocol-Version` header on requests that use MCP protocol version 2026-07-28, and restarting `charlotte_dev_serve` no longer stalls for about 46 seconds.
 
 ### Changed

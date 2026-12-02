@@ -43,6 +43,7 @@ const releases: Release[] = [
       { type: "fixed", text: "Security: cleared GHSA-c475-qrg2-pj4r (basic-ftp) with an override to 6.2.3, and GHSA-jm63-cq47-j5jp (@modelcontextprotocol/server, did not affect Charlotte) with 2.3.1." },
       { type: "fixed", text: "Security: cleared GHSA-f897-62hf-6gxq (@modelcontextprotocol/node) with 2.1.2. Charlotte's HTTP mode already enforced the request-size and batch limits through @modelcontextprotocol/server." },
       { type: "fixed", text: "Security: cleared GHSA-2883-xcg3-v3hh (js-yaml), GHSA-82fw-gwwq-j7x9 (@vitest/mocker, dev-only), and moderate hono, @hono/node-server and @humanfs/node advisories (none of the hono ones affected Charlotte). That includes GHSA-frvp-7c67-39w9, the last accepted risk." },
+      { type: "fixed", text: "Security: cleared GHSA-37g9-w4hg-h9qr (ws, used only for the DevTools connection to the browser) with ws 8.23.1, and GHSA-ghv9-86vm-4v8m (cross-spawn, dev-only and Windows-only) with 7.1.2." },
       { type: "fixed", text: "Security: cleared GHSA-2v37-7h3g-55p8 (nanoid) on the Charlotte site." },
       { type: "fixed", text: "Security: cleared four Next.js advisories on the Charlotte site (GHSA-673q-mjm6-r5xr, GHSA-2464-fhr4-w9xw, GHSA-p3m5-59mp-jv5r, GHSA-mfr8-8qww-v76h) with next 16.4.6. The site is a static export, so none affected it." },
     ],

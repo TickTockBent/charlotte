@@ -1,6 +1,6 @@
 # Charlotte Technical Specification
 
-**Version:** 0.8.0
+**Version:** 0.9.0
 
 Charlotte is an MCP server that renders web pages into structured, agent-readable `PageRepresentation` objects using headless Chromium and Puppeteer. It communicates over stdio using the Model Context Protocol.
 
@@ -125,6 +125,8 @@ interface Landmark {
   bounds: Bounds;
 }
 ```
+
+With Chrome 156 (Puppeteer 25), every `<form>` is exposed with role `form` whether or not it has an accessible name, so unnamed forms appear as `form` landmarks in `structure.landmarks` and in the `forms` array.
 
 ### Heading
 
@@ -425,8 +427,10 @@ Capture a visual screenshot.
 | `quality` | `number` | No | — | 1-100 for jpeg/webp |
 | `save` | `boolean` | No | `false` | Save as a persistent file artifact |
 | `output_file` | `string` | No | — | Write to file instead of returning base64 inline. Mutually exclusive with `save`. |
+| `full_page` | `boolean` | No | `true` (`false` in HTTP mode) | Capture the entire scrollable page. `false` captures only the current viewport. Ignored when `selector` is set. |
+| `max_height` | `integer` (100–16384) | No | `2000` | When `full_page` is true and the page is taller than this, capture only the top `max_height` pixels. `16384` disables clipping. |
 
-**Returns:** Base64-encoded image. When `save` is true, also persists the screenshot as a file artifact with metadata.
+**Returns:** Base64-encoded image. When `save` is true, also persists the screenshot as a file artifact with metadata. When a `max_height` clip fires, the response also carries a text block `{ clipped: true, captured_height, full_page_height, message }` so the caller can tell a clipped capture from a complete one.
 
 #### `charlotte_screenshots`
 
@@ -687,19 +691,21 @@ If the closed tab was active, switches to the first remaining tab.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `width` | `number` | No | — | Viewport width in pixels |
-| `height` | `number` | No | — | Viewport height in pixels |
-| `device` | `"mobile" \| "tablet" \| "desktop"` | No | — | Device preset (overrides width/height) |
+| `width` | `number` | No | default viewport width (1440) | Viewport width in pixels |
+| `height` | `number` | No | default viewport height (900) | Viewport height in pixels |
+| `device` | `string` | No | — | A generic preset (`"mobile"`, `"tablet"`, `"desktop"`) or any Puppeteer `KnownDevices` name (e.g. `"iPhone 15"`, `"iPhone 15 landscape"`, `"Pixel 5"`, `"iPad Pro"`), matched case-insensitively. Overrides `width`/`height`. |
 
-**Device presets:**
+**Generic presets** set the viewport dimensions only:
 
 | Preset | Width | Height |
 |--------|-------|--------|
-| `mobile` | 375 | 667 |
+| `mobile` | 393 | 852 |
 | `tablet` | 768 | 1024 |
-| `desktop` | 1280 | 720 |
+| `desktop` | 1440 | 900 |
 
-Default viewport is `desktop` (1280x720).
+Default viewport is `desktop` (1440x900).
+
+**Named devices** apply the full `KnownDevices` descriptor via `page.emulate()`: viewport, device pixel ratio, touch support, mobile mode, and user agent. The response then carries an `emulation` object: `{ device, user_agent, device_scale_factor, has_touch, is_mobile }`. Switching back to a generic preset or to `width`/`height` resets the device pixel ratio to 1, turns touch and mobile mode off, and restores the browser's default user agent. An unknown name fails with `INVALID_ARGUMENT` and up to five similar `KnownDevices` names as suggestions.
 
 #### `charlotte_network`
 
@@ -779,6 +785,7 @@ Inject CSS or JavaScript into the current page. At least one of `css` or `js` is
 |-----------|------|----------|---------|-------------|
 | `css` | `string` | No | — | CSS to inject |
 | `js` | `string` | No | — | JavaScript to execute |
+| `persist` | `boolean` | No | `false` | Also register the injection as an init script, so it runs on every future document in every tab for the rest of the session. CSS is wrapped in a script that appends a `<style>` element once the document has a head. Persisted injections cannot be removed until the server restarts. |
 
 **Returns:** PageRepresentation with delta diff showing what changed.
 
@@ -903,15 +910,27 @@ type DialogAutoDismiss = "none" | "accept_alerts" | "accept_all" | "dismiss_all"
 
 Runtime configuration is modified via the `charlotte_configure` tool. Changes take effect immediately.
 
+### Init Scripts
+
+Init scripts are JavaScript files that run on every new document in every tab, before any page script, via Puppeteer's `evaluateOnNewDocument`. They are set at startup from one of three sources:
+
+| Source | Form | Relative paths resolve against |
+|--------|------|--------------------------------|
+| CLI | `--init-script <path>` (repeatable) | the working directory |
+| Environment | `CHARLOTTE_INIT_SCRIPT` (paths separated by the OS path delimiter, `:` on Linux and macOS) | the working directory |
+| Config file | `browser.initScripts` (array of paths) | the config file's directory |
+
+Precedence is CLI > environment > config file, and the winning source's list replaces the others rather than merging. Each file is read once at startup; a file that cannot be read fails startup with the path and its source named. At runtime, `charlotte_dev_inject` with `persist: true` adds scripts to the same list. A popup's very first document is usually not covered: Puppeteer resumes a new popup target before it emits `popup`, so that document has started before Charlotte can attach the scripts. Every later document in the popup is covered.
+
 ### Browser Configuration
 
 Charlotte launches Chromium with:
-- `--no-sandbox`
-- `--disable-setuid-sandbox`
 - `--disable-gpu`
 - `--disable-dev-shm-usage`
 
-Default viewport: 1280x720 (desktop preset).
+The Chromium sandbox is on by default. `--no-sandbox` and `--disable-setuid-sandbox` are added only when the sandbox is turned off (`--no-sandbox`, `CHARLOTTE_NO_SANDBOX`, or `browser.noSandbox`).
+
+Default viewport: 1440x900 (desktop preset).
 
 ---
 

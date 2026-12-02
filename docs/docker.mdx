@@ -176,10 +176,10 @@ docker run -it --rm --shm-size=2gb --network=host charlotte:alpine
 
 ## Supported platforms
 
-Both Dockerfiles build for `linux/amd64` and `linux/arm64` (Apple Silicon Macs, Raspberry Pi, AWS Graviton, and similar). Starting with the next release, both images will be published as multi-arch manifests and `docker pull` will select the right variant automatically.
+Both Dockerfiles build for `linux/amd64` and `linux/arm64` (Apple Silicon Macs, Raspberry Pi, AWS Graviton, and similar). v0.9.0 is the first release published with both images as multi-arch manifests, so `docker pull` selects the right variant automatically.
 
 <Warning>
-**The currently published images are `linux/amd64` only.** arm64 support landed on `main` after the v0.8.0 release, so every tag on Docker Hub and GHCR today (`:latest`, `:alpine`, `:0.8.0`, …) carries an amd64 image only. On an ARM host, pulling one either runs under emulation (Docker Desktop on Apple Silicon) or fails to start. Until the next release, build the image on the ARM host itself — a plain `docker build` (see [Quick start](#quick-start)) produces a native arm64 image there.
+**Tags before v0.9.0 are `linux/amd64` only.** arm64 support landed after the v0.8.0 release, so `:0.8.0` and earlier tags on Docker Hub and GHCR carry an amd64 image only. On an ARM host, pulling one either runs under emulation (Docker Desktop on Apple Silicon) or fails to start. On ARM, use v0.9.0 or later, or build the image on the ARM host itself: a plain `docker build` of v0.9.0 or later source (see [Quick start](#quick-start)) produces a native arm64 image there.
 </Warning>
 
 The two architectures differ only in where Chromium comes from:
@@ -202,7 +202,7 @@ Not yet verified:
 
 If you run Charlotte on ARM, please report what you find — working or broken — in [issue #22](https://github.com/TickTockBent/charlotte/issues/22) or a [new issue](https://github.com/TickTockBent/charlotte/issues/new), including the image tag (or the commit you built), host, Docker version, and the first few lines of container output.
 
-Charlotte's code is identical on both architectures. The one expected difference on Debian arm64 is that the Chromium version follows Debian's package rather than the version pinned by the Puppeteer release, so it can lag or lead the bundled build by several majors. In the report above, taken on Puppeteer 24.37 (which pins Chrome 145), Debian's Chromium 154 and Alpine's Chromium 152 both drove cleanly. Charlotte now uses Puppeteer 25.16, which pins Chrome for Testing 156. That pin only reaches the Debian image on amd64: on arm64 the Debian image still uses Debian's `chromium` package, so its version still follows Debian. No ARM report covers Puppeteer 25 yet.
+Charlotte's code is identical on both architectures. The one expected difference on Debian arm64 is that the Chromium version follows Debian's package rather than the version pinned by the Puppeteer release, so it can lag or lead the bundled build by several majors. In the report above, taken on Puppeteer 24.37 (which pins Chrome 145), Debian's Chromium 154 and Alpine's Chromium 152 both drove cleanly. Charlotte now uses Puppeteer 25.16, which pins Chrome for Testing 156. That pin only reaches the Debian image on amd64: on arm64 the Debian image still uses Debian's `chromium` package, so its version still follows Debian. CI's native arm64 runs pass on Puppeteer 25 (2026-10-27): the Alpine image passes the stdio smoke test with Alpine's Chromium 155, and the Debian image passes `doctor --http` with the sandbox on, using Debian's `chromium` 156. No hardware report covers Puppeteer 25 yet.
 
 ## Image comparison
 

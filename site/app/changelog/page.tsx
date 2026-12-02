@@ -19,6 +19,35 @@ interface Release {
 
 const releases: Release[] = [
   {
+    version: "0.9.0",
+    date: "2026-12-02",
+    entries: [
+      { type: "added", text: "Persistent init scripts — JavaScript that runs on every new document before page scripts, set with --init-script, CHARLOTTE_INIT_SCRIPT, or browser.initScripts. charlotte_dev_inject gains persist: true to do the same at runtime. Closes #18." },
+      { type: "added", text: "Named device emulation — charlotte_viewport accepts any Puppeteer KnownDevices name (e.g. \"iPhone 15\", \"Pixel 5\") and emulates viewport, device pixel ratio, touch, mobile mode, and user agent. Closes #24." },
+      { type: "added", text: "Multi-arch Docker images — v0.9.0 is the first release published for linux/amd64 and linux/arm64, each built and smoke-tested on a native CI runner. Tags before v0.9.0 are amd64-only. See #22." },
+      { type: "added", text: "max_height on charlotte_screenshot — clips very long full-page captures from the top (default 2000px) and says so in the response. Contributed by benjaminfrombe (#246)." },
+      { type: "added", text: "Privacy page and cookieless, aggregate-only analytics on the Charlotte site." },
+      { type: "changed", text: "BREAKING: Charlotte now requires Node.js 22.12 or later (was >=20), Puppeteer 25's own minimum." },
+      { type: "changed", text: "Puppeteer 25.16 with Chrome for Testing 156, replacing Puppeteer 24.37 with Chrome 145, which no longer receives security fixes. Fresh npm installs resolve the newest Puppeteer 25.x and its Chrome (158 on 2026-12-02); the Docker images stay on the tested 25.16 / Chrome 156." },
+      { type: "changed", text: "Chrome 156 exposes every <form> as a form landmark and trims leading whitespace from accessible names, so some element IDs change. Re-find elements instead of reusing IDs from an older version." },
+      { type: "changed", text: "Double-click (click_type: \"double\") now sends one extra click event before the dblclick, matching a real user's double-click." },
+      { type: "changed", text: "HTTP requests on MCP protocol version 2026-07-28 must send the MCP-Protocol-Version header. MCP SDK clients already do (#297)." },
+      { type: "changed", text: "charlotte_fill_form and charlotte_type now fail with ELEMENT_NOT_INTERACTIVE when a typed value doesn't fully land in a text field, instead of reporting success (#293)." },
+      { type: "changed", text: "yauzl and proxy-agent are now direct dependencies, so Chrome for Testing installs on hosts without unzip and its download honors HTTP_PROXY, HTTPS_PROXY and NO_PROXY." },
+      { type: "changed", text: "User docs moved to charlotte.mintlify.site. The root CHANGELOG, SECURITY, SELF_HOSTING and DOCKER files now link there." },
+      { type: "fixed", text: "Restarting charlotte_dev_serve and shutting Charlotte down no longer stall for about 46 seconds on idle connections Chrome 156 leaves open. Fixes #301." },
+      { type: "fixed", text: "Selector-mode (dom-) IDs now work in charlotte_toggle's toggleable-control check and in charlotte_find's near/within filters, and re-resolve to the right element (#220)." },
+      { type: "fixed", text: "Charlotte now closes Chromium and exits when an stdio client disconnects, including after a stdout write error (EPIPE). Thanks to joepio (#283, #285)." },
+      { type: "fixed", text: "Security: cleared GHSA-27r3-jxmh-p828 (body-parser, reachable in HTTP mode) with body-parser 2.4.0." },
+      { type: "fixed", text: "Security: cleared GHSA-jmr9-qjv8-65gv and GHSA-7pqw-9j4j-h8q3 (extract-zip, install-time only). Puppeteer 25 no longer installs extract-zip." },
+      { type: "fixed", text: "Security: cleared GHSA-c475-qrg2-pj4r (basic-ftp) with an override to 6.2.3, and GHSA-jm63-cq47-j5jp (@modelcontextprotocol/server, did not affect Charlotte) with 2.3.1." },
+      { type: "fixed", text: "Security: cleared GHSA-f897-62hf-6gxq (@modelcontextprotocol/node) with 2.1.2. Charlotte's HTTP mode already enforced the request-size and batch limits through @modelcontextprotocol/server." },
+      { type: "fixed", text: "Security: cleared GHSA-2883-xcg3-v3hh (js-yaml), GHSA-82fw-gwwq-j7x9 (@vitest/mocker, dev-only), and moderate hono, @hono/node-server and @humanfs/node advisories (none of the hono ones affected Charlotte). That includes GHSA-frvp-7c67-39w9, the last accepted risk." },
+      { type: "fixed", text: "Security: cleared GHSA-2v37-7h3g-55p8 (nanoid) on the Charlotte site." },
+      { type: "fixed", text: "Security: cleared four Next.js advisories on the Charlotte site (GHSA-673q-mjm6-r5xr, GHSA-2464-fhr4-w9xw, GHSA-p3m5-59mp-jv5r, GHSA-mfr8-8qww-v76h) with next 16.4.6. The site is a static export, so none affected it." },
+    ],
+  },
+  {
     version: "0.8.0",
     date: "2026-08-09",
     entries: [

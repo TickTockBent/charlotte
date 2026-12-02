@@ -348,12 +348,12 @@ Playwright MCP's entire `testing` capability group (5 tools) has no Charlotte eq
 | **Impact** | Medium — cross-browser testing is a common requirement |
 | **Implementation Notes** | Significant effort — would require replacing or augmenting Puppeteer with Playwright as the automation engine, or supporting `puppeteer-firefox`. |
 
-### GAP-27: Full Device Emulation
+### GAP-27: Full Device Emulation — *remediated in v0.9.0*
 
 | Attribute | Detail |
 |-----------|--------|
 | **Playwright Feature** | `--device "iPhone 15"` — sets viewport, user agent, device scale factor, touch support from Playwright's device registry |
-| **Charlotte Status** | Partial — `charlotte_viewport` has `device` presets (`mobile`/`tablet`/`desktop`) that set dimensions only, not user agent or touch emulation |
+| **Charlotte Status** | Implemented — `charlotte_viewport`'s `device` parameter accepts any Puppeteer `KnownDevices` name (e.g. `"iPhone 15"`, `"Pixel 5"`), matched case-insensitively, and applies viewport, device pixel ratio, touch, mobile mode, and user agent via `page.emulate()`. The generic `mobile`/`tablet`/`desktop` presets still set dimensions only. (#24) |
 | **Impact** | Medium — accurate mobile testing requires full device emulation |
 | **Suggested Change** | Extend `charlotte_viewport` to accept device names and configure UA, touch, DPR via CDP `Emulation.setDeviceMetricsOverride` and `Network.setUserAgentOverride` |
 
@@ -393,12 +393,12 @@ Playwright MCP's entire `testing` capability group (5 tools) has no Charlotte eq
 | **Impact** | Low — niche use case for location-aware or clipboard-dependent apps |
 | **Implementation Notes** | Puppeteer supports `browserContext.overridePermissions(origin, permissions)`. |
 
-### GAP-32: Persistent Init Scripts
+### GAP-32: Persistent Init Scripts — *remediated in v0.9.0*
 
 | Attribute | Detail |
 |-----------|--------|
 | **Playwright Feature** | `--init-script` (JS file injected on every page load), `--init-page` (TS page initialization) |
-| **Charlotte Status** | Partial — `charlotte_dev_inject` injects CSS/JS but only once, not persistently across navigations |
+| **Charlotte Status** | Implemented — `--init-script` (repeatable), `CHARLOTTE_INIT_SCRIPT`, and `browser.initScripts` register JS files that run on every new document via `page.evaluateOnNewDocument()`; `charlotte_dev_inject` gains `persist: true` to do the same at runtime. (#18) |
 | **Impact** | Medium — useful for injecting polyfills, analytics blockers, or auth tokens on every page load |
 | **Suggested Change** | Add `--init-script` CLI argument that injects via `page.evaluateOnNewDocument()` |
 
@@ -548,7 +548,7 @@ Features Charlotte provides that Playwright MCP **does not** have as dedicated t
 | GAP-06 | `modifiers` param on `click` | Enables Ctrl+Click, Shift+Click patterns |
 | GAP-13 | `filename` param on tools | Reduces token consumption for large outputs |
 | GAP-33 | `--cdp-endpoint` CLI arg | Enables connecting to existing browser sessions — *remediated in v0.6.2* |
-| GAP-32 | `--init-script` CLI arg | Persistent script injection across navigations |
+| GAP-32 | `--init-script` CLI arg | Persistent script injection across navigations — *remediated in v0.9.0* |
 | GAP-38 | `--config` CLI arg | Simplifies repeatable setups |
 
 ### Priority 3 — Medium Value (broadens use cases)
@@ -556,7 +556,7 @@ Features Charlotte provides that Playwright MCP **does not** have as dedicated t
 | Gap | Tool / Change | Rationale |
 |-----|---------------|-----------|
 | GAP-19 | Tracing | Debugging aid for complex automations |
-| GAP-27 | Full device emulation | Accurate mobile testing |
+| GAP-27 | Full device emulation | Accurate mobile testing — *remediated in v0.9.0* |
 | GAP-28 | Proxy config | Corporate environment support |
 | GAP-29 | Storage state loading | Pre-authenticated session support |
 | GAP-35/36 | SSE / HTTP transport | Web-based and remote clients |
@@ -607,12 +607,12 @@ Features Charlotte provides that Playwright MCP **does not** have as dedicated t
 | GAP-24 | Session | Browser close | `browser_close` | Missing | Low |
 | GAP-25 | Session | Browser install | `browser_install` | Missing | Low |
 | GAP-26 | Session | Multi-browser | `--browser` flag | Missing | Medium |
-| GAP-27 | Session | Full device emulation | `--device` flag | Partial | Medium |
+| GAP-27 | Session | Full device emulation | `--device` flag | Remediated in v0.9.0 | Medium |
 | GAP-28 | Session | Proxy config | `--proxy-server` | Missing | Medium |
 | GAP-29 | Session | Storage state | `--storage-state` | Partial | Medium |
 | GAP-30 | Session | Custom user agent | `--user-agent` | Missing | Low-Med |
 | GAP-31 | Session | Permission granting | `--grant-permissions` | Missing | Low |
-| GAP-32 | Session | Persistent init scripts | `--init-script` | Partial | Medium |
+| GAP-32 | Session | Persistent init scripts | `--init-script` | Remediated in v0.9.0 | Medium |
 | GAP-33 | Session | Connect to existing browser | `--cdp-endpoint` / `--extension` | Remediated in v0.6.2 | Medium |
 | GAP-34 | Session | Forward navigation | N/A | Charlotte has it | N/A |
 | GAP-35 | Transport | SSE transport | `--port` flag | Missing | Medium |

@@ -177,6 +177,27 @@ marker so agents can tell the output was clipped.
 | `CHARLOTTE_AUTH_TOKEN` | `http.authToken` | HTTP-mode bearer token. Wins over the config file. Empty value = unset. |
 | `CHARLOTTE_DEBUG_HTTP` | `http.debugRequests` | `1`/`true`/`yes`/`on` turn request logging on; anything else is off. Read directly by the HTTP transport, so it enables observation even when the config file says `false`. Diagnostics only. |
 
+## Attach to an existing hosted Chromium browser
+
+For stdio use, set `CHARLOTTE_CDP_ENDPOINT` in the environment of the Charlotte
+MCP server process and start Charlotte normally. If the provider gives you a
+complete browser-level WebSocket URL (`wss://...`), pass that URL unchanged
+rather than constructing a URL from the host or dropping its query parameters.
+For a concrete example of a provider-issued CDP URL, see the
+[Cloudbrowser connection guide](https://cloudbrowser.tv/docs/connections).
+Keep the real endpoint out of committed configuration and diagnostic output:
+it may contain a credential. Only attach to a browser you are authorized to control.
+
+When the browser already contains pages, use `charlotte_tabs` to list the
+current tabs, then `charlotte_tab_switch` if needed and `charlotte_observe` to
+check the page. These tools are available with the `interact` profile. Do not
+assume the first tab is your intended page.
+
+In attach mode, stopping the stdio client disconnects Charlotte from the
+external Chromium rather than ending the provider's browser session. Manage
+the remote browser's lifecycle separately through the provider. If the remote
+browser has been restarted, re-list the tabs rather than reusing old tab IDs.
+
 ## Init scripts
 
 `browser.initScripts`, `--init-script`, and `CHARLOTTE_INIT_SCRIPT` register

@@ -183,8 +183,6 @@ For stdio use, set `CHARLOTTE_CDP_ENDPOINT` in the environment of the Charlotte
 MCP server process and start Charlotte normally. If the provider gives you a
 complete browser-level WebSocket URL (`wss://...`), pass that URL unchanged
 rather than constructing a URL from the host or dropping its query parameters.
-For a concrete example of a provider-issued CDP URL, see the
-[Cloudbrowser connection guide](https://cloudbrowser.tv/docs/connections).
 Keep the real endpoint out of committed configuration and diagnostic output:
 it may contain a credential. Only attach to a browser you are authorized to control.
 

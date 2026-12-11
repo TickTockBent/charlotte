@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <link rel="icon" href="data:,">
+  <title>Doc Identity Self-Navigating Page</title>
+  <script>
+    // Page-initiated navigation, deferred so the caller's evaluate returns
+    // before the document is torn down. The test triggers it directly (not
+    // through a Charlotte tool), so nothing renders between the navigation
+    // and the next element resolution.
+    window.navigateSelf = function () {
+      setTimeout(function () {
+        location.href = "doc-identity-b.html";
+      }, 0);
+    };
+  </script>
+</head>
+<body>
+  <main>
+    <h1>Self-navigating page</h1>
+    <a id="to-b" href="doc-identity-b.html">Go to page B</a>
+  </main>
+</body>
+</html>

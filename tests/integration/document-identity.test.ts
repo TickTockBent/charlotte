@@ -162,6 +162,45 @@ describe("document identity (#299, #300)", () => {
       expect(harness.pageManager.getActivePage().url()).toBe(`${baseUrl}/doc-identity-b.html`);
     });
 
+    it("a page-initiated navigation between tool calls is caught at resolution, before any render", async () => {
+      // Every Charlotte tool that renders prunes stale dom- IDs first, so this
+      // is the only path to resolveElement's replaced-document branch: the page
+      // navigates itself and the very next call resolves the old ID. The test
+      // triggers the navigation through page JS (not a Charlotte tool) and
+      // waits on the commit, so the window is forced rather than timed.
+      await navigate(`${baseUrl}/doc-identity-self-nav.html`);
+      // "main a" matches "Go to page B" here and "Back to page A" on page B.
+      const domId = await findDomId("main a");
+      const documentBefore = harness.pageManager.getDocumentKey();
+
+      const page = harness.pageManager.getActivePage();
+      await page.evaluate(() => (window as unknown as { navigateSelf: () => void }).navigateSelf());
+
+      const pageBUrl = `${baseUrl}/doc-identity-b.html`;
+      await pollUntil(
+        async () => {
+          const documentNow = harness.pageManager.getDocumentKey();
+          if (!documentNow || documentNow.generation === documentBefore!.generation) return false;
+          if (page.url() !== pageBUrl) return false;
+          // Page B is fully parsed, so "main a" would match there: a re-run of
+          // the selector against the new document would find (and click) it.
+          return page.evaluate(() => document.readyState === "complete").catch(() => false);
+        },
+        { message: "page-initiated navigation to page B never committed" },
+      );
+
+      const staleClick = await harness.callTool("charlotte_click", { element_id: domId });
+      expect(staleClick.isError, JSON.stringify(staleClick.content)).toBe(true);
+      const payload = parseToolJson<ErrorPayload>(staleClick);
+      expect(payload.error.code).toBe("ELEMENT_NOT_FOUND");
+      expect(payload.error.suggestion).toContain("replaced by a new document");
+      expect(payload.error.suggestion).toContain(
+        "Re-run charlotte_find with the selector 'main a'",
+      );
+      // The stale ID must not have clicked page B's link back to A.
+      expect(page.url()).toBe(pageBUrl);
+    });
+
     it("charlotte_reload invalidates dom- IDs", async () => {
       await navigate(`${baseUrl}/doc-identity-b.html`);
       const domId = await findDomId("main a");

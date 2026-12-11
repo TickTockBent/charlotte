@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <link rel="icon" href="data:,">
+  <title>Paged list</title>
+</head>
+<body>
+  <main>
+    <h1>Stories</h1>
+    <ol id="list"></ol>
+    <a id="more">More</a>
+  </main>
+  <script>
+    // Same document shape on every page; only the query string differs, so
+    // moving from ?p=1 to ?p=2 is a full document load that a URL-shape
+    // heuristic (origin + pathname) mistakes for a same-document change (#300).
+    const pageNumber = Number(new URLSearchParams(location.search).get("p") || 1);
+    const list = document.getElementById("list");
+    for (let index = 1; index <= 30; index++) {
+      const storyNumber = (pageNumber - 1) * 30 + index;
+      const item = document.createElement("li");
+      item.innerHTML =
+        '<a href="/s/' + storyNumber + '">Story number ' + storyNumber + '</a> <a href="#">hide</a>';
+      list.appendChild(item);
+    }
+    document.getElementById("more").href = "doc-identity-paged.html?p=" + (pageNumber + 1);
+  </script>
+</body>
+</html>

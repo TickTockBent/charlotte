@@ -1,9 +1,5 @@
 import { describe, it, expect } from "vitest";
-import {
-  diffRepresentations,
-  isCrossDocumentNavigation,
-  buildNavigationDiff,
-} from "../../../src/state/differ.js";
+import { diffRepresentations, buildNavigationDiff } from "../../../src/state/differ.js";
 import type {
   PageRepresentation,
   InteractiveElement,
@@ -621,38 +617,6 @@ describe("diffRepresentations", () => {
       expect(diff.summary).toContain("added");
       expect(diff.summary).toContain("changed");
     });
-  });
-});
-
-describe("isCrossDocumentNavigation", () => {
-  it("returns false for identical URLs", () => {
-    expect(isCrossDocumentNavigation("https://example.com/a", "https://example.com/a")).toBe(false);
-  });
-
-  it("returns false for a hash-only change", () => {
-    expect(
-      isCrossDocumentNavigation("https://example.com/a", "https://example.com/a#section"),
-    ).toBe(false);
-  });
-
-  it("returns false for a query-only change on the same path", () => {
-    expect(
-      isCrossDocumentNavigation("https://example.com/search?q=1", "https://example.com/search?q=2"),
-    ).toBe(false);
-  });
-
-  it("returns true for a different pathname on the same origin", () => {
-    expect(isCrossDocumentNavigation("https://example.com/a", "https://example.com/b")).toBe(true);
-  });
-
-  it("returns true for a different origin", () => {
-    expect(isCrossDocumentNavigation("https://example.com/a", "https://other.com/a")).toBe(true);
-  });
-
-  it("falls back to string inequality for an unparseable URL without throwing", () => {
-    expect(() => isCrossDocumentNavigation("not-a-url", "also-not-a-url")).not.toThrow();
-    expect(isCrossDocumentNavigation("not-a-url", "also-not-a-url")).toBe(true);
-    expect(isCrossDocumentNavigation("not-a-url", "not-a-url")).toBe(false);
   });
 });
 

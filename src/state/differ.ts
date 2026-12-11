@@ -58,26 +58,11 @@ export function diffRepresentations(
 }
 
 /**
- * True when two URLs represent different documents (origin or pathname differ).
- * Hash/query-only changes count as the same document. Unparseable URLs fall
- * back to strict string inequality.
- */
-export function isCrossDocumentNavigation(fromUrl: string, toUrl: string): boolean {
-  if (fromUrl === toUrl) return false;
-  try {
-    const fromParsed = new URL(fromUrl);
-    const toParsed = new URL(toUrl);
-    return fromParsed.origin !== toParsed.origin || fromParsed.pathname !== toParsed.pathname;
-  } catch {
-    return fromUrl !== toUrl;
-  }
-}
-
-/**
  * Build a collapsed "navigation" diff: the page was replaced, so an
  * element-level add/remove diff is pure noise. Carries only the url (and title,
  * if changed) transition plus a human summary. Used by renderAfterAction when an
- * interaction causes a cross-document navigation (finding G3 / decision D11).
+ * interaction replaced the document (finding G3 / decision D11). Whether it did
+ * is decided by the caller from the browser's document-commit signal, not here.
  */
 export function buildNavigationDiff(
   fromRepresentation: PageRepresentation,

@@ -9,7 +9,11 @@ import type { PageRepresentation, InteractiveElement } from "../types/page-repre
 import type { DetailLevel } from "../renderer/renderer-pipeline.js";
 import { z } from "zod";
 import { CharlotteError, CharlotteErrorCode } from "../types/errors.js";
-import { diffRepresentations, buildNavigationDiff } from "../state/differ.js";
+import {
+  diffRepresentations,
+  buildNavigationDiff,
+  isCrossDocumentNavigation,
+} from "../state/differ.js";
 import { isSameDocument } from "../browser/page-manager.js";
 import { logger } from "../utils/logger.js";
 import { DEFAULT_SESSION_ID } from "./types.js";
@@ -399,7 +403,7 @@ export async function renderAfterAction(deps: SessionContext): Promise<PageRepre
 
   if (preActionSnapshot) {
     const postSnapshotId = representation.snapshot_id;
-    representation.delta = documentChangedSince(deps, preActionSnapshot.documentKey)
+    representation.delta = documentChangedSince(deps, preActionSnapshot, representation.url)
       ? buildNavigationDiff(
           preActionSnapshot.representation,
           representation,
@@ -422,13 +426,21 @@ export async function renderAfterAction(deps: SessionContext): Promise<PageRepre
  * from. A snapshot without a document key (renderActivePage always records
  * one; only direct SnapshotStore.push callers omit it) is treated as the same
  * document, which keeps the element-level diff.
+ *
+ * Fallback: when the active tab has no document tracking, its generation only
+ * advances on Charlotte's own navigation tools, so a click that loads a new
+ * page would look like the same document. The old URL-shape comparison
+ * (origin or path changed) then decides too, as it did before #300.
  */
 function documentChangedSince(
   deps: Pick<SessionContext, "pageManager">,
-  snapshotDocument: Snapshot["documentKey"],
+  snapshot: Snapshot,
+  currentUrl: string,
 ): boolean {
-  if (!snapshotDocument) return false;
-  return !isSameDocument(snapshotDocument, deps.pageManager.getDocumentKey());
+  if (!snapshot.documentKey) return false;
+  if (!isSameDocument(snapshot.documentKey, deps.pageManager.getDocumentKey())) return true;
+  if (deps.pageManager.isDocumentTrackingActive()) return false;
+  return isCrossDocumentNavigation(snapshot.representation.url, currentUrl);
 }
 
 /**

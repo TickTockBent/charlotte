@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { diffRepresentations, buildNavigationDiff } from "../../../src/state/differ.js";
+import {
+  diffRepresentations,
+  isCrossDocumentNavigation,
+  buildNavigationDiff,
+} from "../../../src/state/differ.js";
 import type {
   PageRepresentation,
   InteractiveElement,
@@ -620,7 +624,62 @@ describe("diffRepresentations", () => {
   });
 });
 
+// Fallback only: renderAfterAction uses this when the active tab has no
+// document tracking. With tracking, the commit signal decides (#300).
+describe("isCrossDocumentNavigation (untracked-tab fallback)", () => {
+  it("returns false for identical URLs", () => {
+    expect(isCrossDocumentNavigation("https://example.com/a", "https://example.com/a")).toBe(false);
+  });
+
+  it("returns false for a hash-only change", () => {
+    expect(
+      isCrossDocumentNavigation("https://example.com/a", "https://example.com/a#section"),
+    ).toBe(false);
+  });
+
+  it("returns false for a query-only change on the same path", () => {
+    expect(
+      isCrossDocumentNavigation("https://example.com/search?q=1", "https://example.com/search?q=2"),
+    ).toBe(false);
+  });
+
+  it("returns true for a different pathname on the same origin", () => {
+    expect(isCrossDocumentNavigation("https://example.com/a", "https://example.com/b")).toBe(true);
+  });
+
+  it("returns true for a different origin", () => {
+    expect(isCrossDocumentNavigation("https://example.com/a", "https://other.com/a")).toBe(true);
+  });
+
+  it("falls back to string inequality for an unparseable URL without throwing", () => {
+    expect(() => isCrossDocumentNavigation("not-a-url", "also-not-a-url")).not.toThrow();
+    expect(isCrossDocumentNavigation("not-a-url", "also-not-a-url")).toBe(true);
+    expect(isCrossDocumentNavigation("not-a-url", "not-a-url")).toBe(false);
+  });
+});
+
 describe("buildNavigationDiff", () => {
+  it("omits the url entry when a new document loads at the same URL (form POST to self)", () => {
+    const before = createMockRepresentation({ url: "https://example.com/form", title: "Form" });
+    const after = createMockRepresentation({ url: "https://example.com/form", title: "Form" });
+
+    const diff = buildNavigationDiff(before, after, 3, 4);
+
+    expect(diff.changes).toEqual([]);
+    expect(diff.summary).toContain("page replaced");
+  });
+
+  it("reports only the title when the URL is unchanged but the title changed", () => {
+    const before = createMockRepresentation({ url: "https://example.com/form", title: "Form" });
+    const after = createMockRepresentation({ url: "https://example.com/form", title: "Thanks" });
+
+    const diff = buildNavigationDiff(before, after, 3, 4);
+
+    expect(diff.changes).toEqual([
+      { type: "changed", property: "title", from: "Form", to: "Thanks" },
+    ]);
+  });
+
   it("returns a single url change entry when the title is unchanged", () => {
     const before = createMockRepresentation({ url: "https://example.com/a", title: "Page A" });
     const after = createMockRepresentation({ url: "https://example.com/b", title: "Page A" });

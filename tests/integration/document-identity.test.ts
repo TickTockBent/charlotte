@@ -352,6 +352,9 @@ describe("document identity (#299, #300)", () => {
         expect(submitted.url).toBe(formUrl);
         expect(submitted.delta).toBeDefined();
         expect(submitted.delta!.summary).toContain(COLLAPSED_MARKER);
+        // Same URL and title, so the collapsed delta reports no property
+        // changes (no url entry from the URL to itself).
+        expect(submitted.delta!.changes).toEqual([]);
       } finally {
         postServer.closeAllConnections();
         await new Promise<void>((resolve) => postServer.close(() => resolve()));

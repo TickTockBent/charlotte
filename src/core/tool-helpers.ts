@@ -2,6 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { Page, CDPSession } from "puppeteer";
 import type { DomQueryRegistration } from "../renderer/element-id-generator.js";
+import type { Snapshot } from "../types/snapshot.js";
 import type { CharlotteConfig } from "../types/config.js";
 import type { SessionContext } from "./types.js";
 import type { PageRepresentation, InteractiveElement } from "../types/page-representation.js";
@@ -10,9 +11,10 @@ import { z } from "zod";
 import { CharlotteError, CharlotteErrorCode } from "../types/errors.js";
 import {
   diffRepresentations,
-  isCrossDocumentNavigation,
   buildNavigationDiff,
+  isCrossDocumentNavigation,
 } from "../state/differ.js";
+import { isSameDocument } from "../browser/page-manager.js";
 import { logger } from "../utils/logger.js";
 import { DEFAULT_SESSION_ID } from "./types.js";
 
@@ -118,6 +120,16 @@ export async function renderActivePage(
     };
   }
 
+  // Read the document identity before rendering: if a navigation commits
+  // mid-render, the snapshot is stamped with the older document, so the next
+  // action's delta errs toward "page replaced" rather than diffing elements
+  // from two different documents (#300).
+  const documentKeyBeforeRender = deps.pageManager.getDocumentKey();
+
+  // Forget dom- IDs whose document has been replaced (#299), so the render's
+  // ID-map swap doesn't carry them over.
+  pruneStaleDomQueryIds(deps);
+
   const representation = await deps.rendererPipeline.render(page, {
     detail,
     selector,
@@ -139,7 +151,7 @@ export async function renderActivePage(
         (deps.config.autoSnapshot === "observe_only" && source === "observe")));
 
   if (shouldSnapshot) {
-    deps.snapshotStore.push(representation);
+    deps.snapshotStore.push(representation, documentKeyBeforeRender);
   }
 
   // Attach pending reload event from dev mode, if any
@@ -180,6 +192,29 @@ export async function resolveElement(
   // re-run the originating selector to get a fresh node ID. This is also what
   // keeps dom- IDs working after fill_form's pre-render (issue #191).
   const domRegistration = deps.elementIdGenerator.getDomQueryRegistration(elementId);
+  if (domRegistration && isStaleDomRegistration(deps, domRegistration)) {
+    // The document the selector ran against has been replaced (#299). Never
+    // re-run the selector on the new document: a match there is a different
+    // element, however similar.
+    pruneStaleDomQueryIds(deps);
+    throw new CharlotteError(
+      CharlotteErrorCode.ELEMENT_NOT_FOUND,
+      `Element '${elementId}' not found on page.`,
+      `'${elementId}' came from charlotte_find on a page that has since been replaced by a new document. Re-run charlotte_find with the selector '${domRegistration.selector}' to get a current ID.`,
+    );
+  }
+  if (domRegistration && !isDomRegistrationOnActiveDocument(deps, domRegistration)) {
+    // The registration's own tab still shows its document (it is not stale),
+    // but that tab is not the active one. Re-running the selector against the
+    // active page would act on a different tab's element. Refuse, and keep the
+    // registration so the ID works again once its tab is active.
+    const owningTabId = domRegistration.documentKey!.tabId;
+    throw new CharlotteError(
+      CharlotteErrorCode.ELEMENT_NOT_FOUND,
+      `Element '${elementId}' not found on page.`,
+      `'${elementId}' came from charlotte_find on tab '${owningTabId}', which is not the active tab. Call charlotte_tab_switch with tab_id '${owningTabId}' to use it there.`,
+    );
+  }
   if (domRegistration) {
     const reResolved = await reResolveDomQueryId(deps, elementId, domRegistration);
     if (reResolved) {
@@ -219,6 +254,65 @@ export async function resolveElement(
     CharlotteErrorCode.ELEMENT_NOT_FOUND,
     `Element '${elementId}' not found on page.`,
     suggestion,
+  );
+}
+
+/**
+ * True when a selector-mode registration belongs to a document that is no
+ * longer loaded in its tab (the tab navigated to a new document, or closed).
+ * Registrations without a document key are never considered stale.
+ */
+function isStaleDomRegistration(
+  deps: Pick<SessionContext, "pageManager">,
+  registration: DomQueryRegistration,
+): boolean {
+  const registeredDocument = registration.documentKey;
+  if (!registeredDocument) return false;
+  return !isSameDocument(
+    registeredDocument,
+    deps.pageManager.getDocumentKey(registeredDocument.tabId),
+  );
+}
+
+/**
+ * True when a selector-mode registration was made against the document the
+ * active tab shows now. Registrations without a document key are treated as
+ * belonging to the active document (unit tests only; see DomQueryRegistration).
+ */
+function isDomRegistrationOnActiveDocument(
+  deps: Pick<SessionContext, "pageManager">,
+  registration: DomQueryRegistration,
+): boolean {
+  if (!registration.documentKey) return true;
+  return isSameDocument(registration.documentKey, deps.pageManager.getDocumentKey());
+}
+
+/**
+ * True when an element ID is present in the ID map for the active page. A
+ * `dom-` ID registered against another tab's document (or a replaced one) is
+ * still in the generator's maps, because registrations are session-global and
+ * `replaceWith()` re-merges all of them, but it is not on the active page (#299).
+ */
+export function isElementIdOnActivePage(
+  deps: Pick<SessionContext, "pageManager" | "elementIdGenerator">,
+  elementId: string,
+): boolean {
+  if (deps.elementIdGenerator.resolveId(elementId) === null) return false;
+  const domRegistration = deps.elementIdGenerator.getDomQueryRegistration(elementId);
+  return !domRegistration || isDomRegistrationOnActiveDocument(deps, domRegistration);
+}
+
+/**
+ * Drop every dom- registration whose document has been replaced (#299). The
+ * registrations are global to the session but each is stamped with the tab it
+ * came from, so a navigation in a background tab only invalidates that tab's
+ * IDs.
+ */
+function pruneStaleDomQueryIds(
+  deps: Pick<SessionContext, "pageManager" | "elementIdGenerator">,
+): void {
+  deps.elementIdGenerator.dropDomQueryIds((registration) =>
+    isStaleDomRegistration(deps, registration),
   );
 }
 
@@ -293,21 +387,23 @@ export async function getSessionForElement(
  * Render after an interaction action and attach a delta diff.
  * Captures the pre-action snapshot (latest in store), renders post-action
  * state, and computes a structural diff between them.
+ *
+ * When the action replaced the document (a different tab, or the same tab
+ * after a cross-document commit), the delta collapses to a one-line
+ * navigation summary instead of an element-level diff: decision D11 /
+ * finding G3. Whether the document changed comes from the browser's commit
+ * signal (see PageManager's document tracking), not from the URL's shape, so a
+ * query-only page load or a form POST back to the same URL collapses too,
+ * while pushState, hash changes and DOM-only updates keep the full diff (#300).
  */
 export async function renderAfterAction(deps: SessionContext): Promise<PageRepresentation> {
   const preActionSnapshot = deps.snapshotStore.getLatest();
 
   const representation = await renderActivePage(deps, { source: "action" });
 
-  // Compute delta if we have a pre-action snapshot to compare against.
-  // A cross-document navigation (origin or pathname changed) collapses to a
-  // one-line navigation summary instead of a full element-level diff — see
-  // decision D11 / finding G3. Same-page mutations keep the full delta.
   if (preActionSnapshot) {
     const postSnapshotId = representation.snapshot_id;
-    const fromUrl = preActionSnapshot.representation.url;
-    const toUrl = representation.url;
-    representation.delta = isCrossDocumentNavigation(fromUrl, toUrl)
+    representation.delta = documentChangedSince(deps, preActionSnapshot, representation.url)
       ? buildNavigationDiff(
           preActionSnapshot.representation,
           representation,
@@ -323,6 +419,28 @@ export async function renderAfterAction(deps: SessionContext): Promise<PageRepre
   }
 
   return representation;
+}
+
+/**
+ * True when the active tab no longer shows the document a snapshot was taken
+ * from. A snapshot without a document key (renderActivePage always records
+ * one; only direct SnapshotStore.push callers omit it) is treated as the same
+ * document, which keeps the element-level diff.
+ *
+ * Fallback: when the active tab has no document tracking, its generation only
+ * advances on Charlotte's own navigation tools, so a click that loads a new
+ * page would look like the same document. The old URL-shape comparison
+ * (origin or path changed) then decides too, as it did before #300.
+ */
+function documentChangedSince(
+  deps: Pick<SessionContext, "pageManager">,
+  snapshot: Snapshot,
+  currentUrl: string,
+): boolean {
+  if (!snapshot.documentKey) return false;
+  if (!isSameDocument(snapshot.documentKey, deps.pageManager.getDocumentKey())) return true;
+  if (deps.pageManager.isDocumentTrackingActive()) return false;
+  return isCrossDocumentNavigation(snapshot.representation.url, currentUrl);
 }
 
 /**

@@ -1,6 +1,7 @@
 import { TYPE_PREFIX_MAP, type DOMPathSignature } from "../types/element-id.js";
 import type { InteractiveElement } from "../types/page-representation.js";
 import { hashToHex } from "../utils/hash.js";
+import type { DocumentKey } from "../browser/page-manager.js";
 
 /**
  * A selector-registered element discovered via charlotte_find's CSS selector
@@ -20,6 +21,13 @@ export interface DomQueryRegistration {
    * skipped. Re-resolution indexes the raw list, so the two must agree (#220).
    */
   matchIndex: number;
+  /**
+   * The tab and document the selector ran against (#299). The registration is
+   * only valid while that tab still shows that document; see
+   * {@link ElementIdGenerator.dropDomQueryIds}. Absent for registrations made
+   * without a page manager (unit tests), which are never treated as stale.
+   */
+  documentKey?: DocumentKey | null;
 }
 
 export class ElementIdGenerator {
@@ -30,8 +38,9 @@ export class ElementIdGenerator {
 
   /**
    * Durable registrations for selector-mode (`dom-`) IDs. Kept separate from
-   * the per-render maps so they persist across replaceWith(). Cleared on
-   * navigation via {@link clearDomQueryIds}.
+   * the per-render maps so they persist across replaceWith(). Dropped once
+   * the document they were created against is replaced (#299), via
+   * {@link dropDomQueryIds}.
    */
   private domQueryIds = new Map<string, DomQueryRegistration>();
 
@@ -109,11 +118,24 @@ export class ElementIdGenerator {
   }
 
   /**
-   * Drop all selector-mode registrations. Called on navigation, where the
-   * previous document (and therefore its DOM nodes) is gone.
+   * Drop every selector-mode registration the predicate selects, together with
+   * its entries in the per-render maps, so the ID no longer resolves at all.
+   * Returns the dropped IDs.
    */
-  clearDomQueryIds(): void {
-    this.domQueryIds.clear();
+  dropDomQueryIds(shouldDrop: (registration: DomQueryRegistration) => boolean): string[] {
+    const droppedIds: string[] = [];
+    for (const [elementId, registration] of this.domQueryIds) {
+      if (!shouldDrop(registration)) continue;
+      this.domQueryIds.delete(elementId);
+      this.idToBackendNodeId.delete(elementId);
+      if (this.backendNodeIdToId.get(registration.backendDOMNodeId) === elementId) {
+        this.backendNodeIdToId.delete(registration.backendDOMNodeId);
+      }
+      this.idToFrameId.delete(elementId);
+      this.usedIds.delete(elementId);
+      droppedIds.push(elementId);
+    }
+    return droppedIds;
   }
 
   resolveId(elementId: string): number | null {
@@ -197,8 +219,8 @@ export class ElementIdGenerator {
    *
    * Durable selector-mode (`dom-`) registrations are NOT discarded — they are
    * carried over and re-merged so a `dom-` ID keeps resolving across the render
-   * that every interaction tool triggers. They are only dropped on navigation
-   * via {@link clearDomQueryIds}.
+   * that every interaction tool triggers. They are only dropped once their
+   * document is replaced, via {@link dropDomQueryIds}.
    */
   replaceWith(other: ElementIdGenerator): void {
     this.idToBackendNodeId = new Map(other.idToBackendNodeId);

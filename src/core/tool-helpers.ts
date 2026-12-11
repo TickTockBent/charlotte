@@ -199,6 +199,18 @@ export async function resolveElement(
       `'${elementId}' came from charlotte_find on a page that has since been replaced by a new document. Re-run charlotte_find with the selector '${domRegistration.selector}' to get a current ID.`,
     );
   }
+  if (domRegistration && !isDomRegistrationOnActiveDocument(deps, domRegistration)) {
+    // The registration's own tab still shows its document (it is not stale),
+    // but that tab is not the active one. Re-running the selector against the
+    // active page would act on a different tab's element. Refuse, and keep the
+    // registration so the ID works again once its tab is active.
+    const owningTabId = domRegistration.documentKey!.tabId;
+    throw new CharlotteError(
+      CharlotteErrorCode.ELEMENT_NOT_FOUND,
+      `Element '${elementId}' not found on page.`,
+      `'${elementId}' came from charlotte_find on tab '${owningTabId}', which is not the active tab. Call charlotte_tab_switch with tab_id '${owningTabId}' to use it there.`,
+    );
+  }
   if (domRegistration) {
     const reResolved = await reResolveDomQueryId(deps, elementId, domRegistration);
     if (reResolved) {
@@ -256,6 +268,34 @@ function isStaleDomRegistration(
     registeredDocument,
     deps.pageManager.getDocumentKey(registeredDocument.tabId),
   );
+}
+
+/**
+ * True when a selector-mode registration was made against the document the
+ * active tab shows now. Registrations without a document key are treated as
+ * belonging to the active document (unit tests only; see DomQueryRegistration).
+ */
+function isDomRegistrationOnActiveDocument(
+  deps: Pick<SessionContext, "pageManager">,
+  registration: DomQueryRegistration,
+): boolean {
+  if (!registration.documentKey) return true;
+  return isSameDocument(registration.documentKey, deps.pageManager.getDocumentKey());
+}
+
+/**
+ * True when an element ID is present in the ID map for the active page. A
+ * `dom-` ID registered against another tab's document (or a replaced one) is
+ * still in the generator's maps, because registrations are session-global and
+ * `replaceWith()` re-merges all of them, but it is not on the active page (#299).
+ */
+export function isElementIdOnActivePage(
+  deps: Pick<SessionContext, "pageManager" | "elementIdGenerator">,
+  elementId: string,
+): boolean {
+  if (deps.elementIdGenerator.resolveId(elementId) === null) return false;
+  const domRegistration = deps.elementIdGenerator.getDomQueryRegistration(elementId);
+  return !domRegistration || isDomRegistrationOnActiveDocument(deps, domRegistration);
 }
 
 /**

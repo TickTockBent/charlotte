@@ -16,6 +16,7 @@ import {
   formatPageResponse,
   stripEmptyFields,
   handleToolError,
+  isElementIdOnActivePage,
 } from "./tool-helpers.js";
 
 // ─── charlotte_wait_for ───
@@ -252,13 +253,15 @@ async function checkElementCondition(
       // Without re-rendering, the exists check polls a frozen map and always misses elements
       // that appeared after the last render — guaranteed timeout (#193).
       await renderActivePage(deps, { detail: "minimal" });
-      return deps.elementIdGenerator.resolveId(elementId) !== null;
+      // A dom- ID from another tab stays in the shared ID map; it is not on
+      // the active page, so it does not count as existing here (#299).
+      return isElementIdOnActivePage(deps, elementId);
     }
     case "removed": {
       // Always re-render before declaring the element gone, so a stale ID in the map
       // doesn't produce a false positive (#193).
       await renderActivePage(deps, { detail: "minimal" });
-      return deps.elementIdGenerator.resolveId(elementId) === null;
+      return !isElementIdOnActivePage(deps, elementId);
     }
     case "visible":
     case "hidden":

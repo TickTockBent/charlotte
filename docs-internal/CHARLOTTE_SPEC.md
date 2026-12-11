@@ -81,6 +81,14 @@ After rendering, it attaches console/network errors, optionally pushes a snapsho
 
 On each commit, the tab's console messages and network responses are dropped, except the new document's own navigation response. This happens however the navigation started: a navigation tool, a click, a form submit, or the page itself (#299). Snapshots record the document key read before their render, which is what `renderAfterAction` compares.
 
+`dom-` registrations from `charlotte_find({ selector })` are stamped with the document key they were found on. A registration is stale once its own tab shows a different document (or is closed): stale registrations are pruned before every render and fail with `ELEMENT_NOT_FOUND`. A registration whose tab still shows its document, but is not the active tab, is not on the active page: `resolveElement` refuses it with `ELEMENT_NOT_FOUND` naming the owning tab (and suggesting `charlotte_tab_switch`) instead of re-running its selector against the active tab, and `charlotte_wait_for` treats it as absent for `exists`/`removed`. It is kept, so it resolves again once its tab is active.
+
+**Fallback without document tracking.** Tracking needs Puppeteer's internal `page._client()`. If a future Puppeteer drops it, the tab logs a warning and runs untracked, which is the pre-#299/#300 behavior:
+
+- `charlotte_navigate`, `charlotte_back`, `charlotte_forward` and `charlotte_reload` advance the tab's generation after a successful navigation (`PageManager.advanceDocumentIfUntracked`), so `dom-` IDs are invalidated by those tools only. A click, submit or page-initiated navigation keeps them.
+- Errors are cleared only by those tools' `clearErrors()` call, so they carry over a navigation any other tool or the page caused.
+- `renderAfterAction` also collapses the delta when the URL's origin or path changed (`isCrossDocumentNavigation`), so a query-only page load or a same-URL form POST gets the element-level diff again.
+
 ---
 
 ## Page Representation

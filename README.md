@@ -128,7 +128,7 @@ and sandbox internals: [Docker](https://charlotte.mintlify.site/docker).
 
 ### Prerequisites
 
-- Node.js >= 22.12
+- Node.js >= 22.12 (CI tests Node 22, 24, and 26)
 - npm
 
 ### Installation

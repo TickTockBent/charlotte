@@ -9,6 +9,10 @@ This is Charlotte's canonical changelog — every release from v0.1.0 through th
 
 ## [Unreleased]
 
+### Internal
+
+- CI now also tests on Node 26, the current LTS, so the test matrix is Node 22, 24 and 26. On Node 25 and later, Puppeteer 25 returns binary screenshots as a plain `Uint8Array` instead of a `Buffer`. Charlotte asks Puppeteer for base64 strings, so it is not affected, and the full suite passes on Node 26. ([#319](https://github.com/TickTockBent/charlotte/issues/319))
+
 ## [0.9.0] - 2026-12-02
 
 This release moves Charlotte to Puppeteer 25.16 and Chrome for Testing 156, because Chrome 145 no longer receives security fixes. It also adds persistent init scripts and named device emulation, publishes the first multi-arch Docker images, and clears several security advisories.

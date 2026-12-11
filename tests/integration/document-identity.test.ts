@@ -235,6 +235,79 @@ describe("document identity (#299, #300)", () => {
     });
   });
 
+  describe("#299: a dom- ID from another tab is not on the active page", () => {
+    // Both tabs load the same counter page, so tab 1's selector also matches
+    // tab 2's button. Re-running it against the active tab would click the
+    // wrong tab's button, which is exactly what must not happen.
+    const counterPage = () => `${baseUrl}/doc-identity-counter.html`;
+
+    async function readClickCount(page: ReturnType<McpHarness["pageManager"]["getActivePage"]>) {
+      return page.evaluate(() => (window as unknown as { clickCount?: number }).clickCount ?? 0);
+    }
+
+    async function openSecondTab(): Promise<{
+      firstTabId: string;
+      secondTabId: string;
+      domId: string;
+      firstPage: ReturnType<McpHarness["pageManager"]["getActivePage"]>;
+      secondPage: ReturnType<McpHarness["pageManager"]["getActivePage"]>;
+    }> {
+      await navigate(counterPage());
+      const firstTabId = harness.pageManager.getActiveTabId();
+      const firstPage = harness.pageManager.getActivePage();
+      const domId = await findDomId("button");
+
+      const openResult = await harness.callTool("charlotte_tab_open", { url: counterPage() });
+      expect(openResult.isError, JSON.stringify(openResult.content)).toBeFalsy();
+      const secondTabId = harness.pageManager.getActiveTabId();
+      expect(secondTabId).not.toBe(firstTabId);
+      const secondPage = harness.pageManager.getActivePage();
+      return { firstTabId, secondTabId, domId, firstPage, secondPage };
+    }
+
+    it("refuses tab 1's dom- ID while tab 2 is active, then resolves it after switching back", async () => {
+      const { firstTabId, secondTabId, domId, firstPage, secondPage } = await openSecondTab();
+      try {
+        const crossTabClick = await harness.callTool("charlotte_click", { element_id: domId });
+        expect(crossTabClick.isError, JSON.stringify(crossTabClick.content)).toBe(true);
+        const payload = parseToolJson<ErrorPayload>(crossTabClick);
+        expect(payload.error.code).toBe("ELEMENT_NOT_FOUND");
+        expect(payload.error.suggestion).toContain(firstTabId);
+        expect(payload.error.suggestion).toContain("charlotte_tab_switch");
+        expect(await readClickCount(secondPage)).toBe(0);
+        expect(await readClickCount(firstPage)).toBe(0);
+
+        // Not pruned: back on tab 1, the same ID resolves to tab 1's button.
+        const switchResult = await harness.callTool("charlotte_tab_switch", {
+          tab_id: firstTabId,
+        });
+        expect(switchResult.isError).toBeFalsy();
+        await click(domId);
+        expect(await readClickCount(firstPage)).toBe(1);
+        expect(await readClickCount(secondPage)).toBe(0);
+      } finally {
+        await harness.callTool("charlotte_tab_close", { tab_id: secondTabId });
+        await harness.callTool("charlotte_tab_switch", { tab_id: firstTabId });
+      }
+    });
+
+    it("charlotte_wait_for does not report tab 1's dom- ID as existing on tab 2", async () => {
+      const { firstTabId, secondTabId, domId } = await openSecondTab();
+      try {
+        const waitResult = await harness.callTool("charlotte_wait_for", {
+          element_id: domId,
+          state: "exists",
+          timeout: 500,
+        });
+        expect(waitResult.isError, JSON.stringify(waitResult.content)).toBe(true);
+        expect(parseToolJson<ErrorPayload>(waitResult).error.code).toBe("TIMEOUT");
+      } finally {
+        await harness.callTool("charlotte_tab_close", { tab_id: secondTabId });
+        await harness.callTool("charlotte_tab_switch", { tab_id: firstTabId });
+      }
+    });
+  });
+
   describe("#300: any new document gets the collapsed navigation delta", () => {
     it("a query-only full page load (?p=1 → ?p=2) collapses", async () => {
       await navigate(`${baseUrl}/doc-identity-paged.html?p=1`);

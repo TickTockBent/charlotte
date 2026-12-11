@@ -73,7 +73,13 @@ Each render executes these stages in order:
 
 After rendering, it attaches console/network errors, optionally pushes a snapshot, consumes any pending reload event from `DevModeState`, and drains any new tabs captured by the popup handler (surfaced as `opened_tabs`). When a JavaScript dialog is blocking the page, returns a stub representation with `pending_dialog` instead of attempting to render (since CDP calls like `page.title()` hang while dialogs are open).
 
-**`renderAfterAction(deps)`** — Used by interaction tools. Captures a pre-action snapshot, calls `renderActivePage` with `source: "action"`, computes a structural diff, and attaches the `delta` field to the response.
+**`renderAfterAction(deps)`** — Used by interaction tools. Captures a pre-action snapshot, calls `renderActivePage` with `source: "action"`, computes a structural diff, and attaches the `delta` field to the response. If the active tab now shows a different document from the one the pre-action snapshot was rendered from (a different tab, or a new main-frame document in the same tab), the delta collapses to a one-line navigation summary (`buildNavigationDiff`, D11) instead of an element-level diff. "Different document" comes from the document identity below, not from comparing URLs, so a query-only page load or a form POST back to the same URL collapses, while `pushState`, hash changes and DOM-only updates keep the element-level diff (#300).
+
+### Document Identity
+
+`PageManager` gives each tab a document generation that increments on every cross-document main-frame commit, detected from the raw CDP `Page.frameNavigated` event (main frame only) on Puppeteer's primary session for the page. Same-document navigations (`Page.navigatedWithinDocument`) and subframe navigations don't change it. A prerender activation, which swaps the tab's primary target, counts as a new document. `getDocumentKey()` returns `{ tabId, generation }`.
+
+On each commit, the tab's console messages and network responses are dropped, except the new document's own navigation response. This happens however the navigation started: a navigation tool, a click, a form submit, or the page itself (#299). Snapshots record the document key read before their render, which is what `renderAfterAction` compares.
 
 ---
 
@@ -410,7 +416,7 @@ Search for elements matching criteria.
 | `within` | `string` | No | — | Element ID; find elements geometrically inside this element's bounds |
 | `selector` | `string` | No | — | CSS selector to query the DOM directly (bypasses accessibility tree) |
 
-When using `selector`, queries the DOM via `DOM.querySelectorAll` and returns lightweight `DOMElementResult` objects with Charlotte IDs (`dom-xxxx`) usable by all interaction tools. Mutually exclusive with accessibility-based filters.
+When using `selector`, queries the DOM via `DOM.querySelectorAll` and returns lightweight `DOMElementResult` objects with Charlotte IDs (`dom-xxxx`) usable by all interaction tools. Mutually exclusive with accessibility-based filters. A `dom-` ID is valid only while its tab shows the document it was found on: once that tab commits a new document (including a reload), the ID fails with `ELEMENT_NOT_FOUND` and must be found again (#299).
 
 Spatial proximity uses Euclidean distance between element centers, threshold of 200px.
 
@@ -971,4 +977,4 @@ Charlotte automatically collects errors from the page and includes them in every
 
 These error summaries are a subset of the full monitoring data. Use `charlotte_console` to retrieve all console messages (including log, info, debug) and `charlotte_requests` to retrieve all HTTP responses (including successful ones). Both tools support filtering and buffer clearing.
 
-Errors accumulate across renders and are not automatically cleared.
+Errors accumulate across renders within one document. They are cleared when the tab commits a new main-frame document (see Document Identity), however the navigation started, and at the start of every `charlotte_navigate`, `charlotte_back`, `charlotte_forward` and `charlotte_reload` call. Same-document navigations and iframe navigations keep them.

@@ -47,7 +47,11 @@ describe("findBySelector match-index bookkeeping (#220)", () => {
   it("records the raw querySelectorAll position even when an earlier match fails describeNode", async () => {
     const { page, describeNodeCalls } = createPageWithFailingFirstMatch();
     const elementIdGenerator = new ElementIdGenerator();
-    const deps = { elementIdGenerator } as unknown as SessionContext;
+    const documentKey = { tabId: "tab-1", generation: 3 };
+    const deps = {
+      elementIdGenerator,
+      pageManager: { getDocumentKey: () => documentKey },
+    } as unknown as SessionContext;
 
     const results = await findBySelector(page, deps, "button");
 
@@ -64,5 +68,7 @@ describe("findBySelector match-index bookkeeping (#220)", () => {
     expect(registration!.matchIndex).toBe(1);
     expect(registration!.backendDOMNodeId).toBe(211);
     expect(registration!.selector).toBe("button");
+    // Stamped with the document the selector ran against (#299).
+    expect(registration!.documentKey).toEqual(documentKey);
   });
 });

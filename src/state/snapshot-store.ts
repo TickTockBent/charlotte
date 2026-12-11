@@ -1,5 +1,6 @@
 import type { PageRepresentation } from "../types/page-representation.js";
 import type { Snapshot } from "../types/snapshot.js";
+import type { DocumentKey } from "../browser/page-manager.js";
 
 const DEFAULT_DEPTH = 50;
 const MIN_DEPTH = 5;
@@ -25,9 +26,10 @@ export class SnapshotStore {
 
   /**
    * Push a new snapshot from a PageRepresentation. Returns the assigned
-   * snapshot ID (also stamped onto the representation).
+   * snapshot ID (also stamped onto the representation). `documentKey`
+   * records which document the representation came from (#300).
    */
-  push(representation: PageRepresentation): number {
+  push(representation: PageRepresentation, documentKey?: DocumentKey | null): number {
     const snapshotId = this.nextSnapshotId++;
     const timestamp = new Date().toISOString();
 
@@ -39,6 +41,7 @@ export class SnapshotStore {
       id: snapshotId,
       timestamp,
       representation,
+      documentKey,
     };
 
     this.buffer.push(snapshot);

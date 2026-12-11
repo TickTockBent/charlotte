@@ -163,16 +163,39 @@ describe("ElementIdGenerator", () => {
       expect(live.getDomQueryRegistration(domId)?.selector).toBe(".widget");
     });
 
-    it("are dropped by clearDomQueryIds (navigation)", () => {
+    it("dropDomQueryIds removes only the selected registrations, from every map", () => {
       const live = new ElementIdGenerator();
-      live.registerDomQueryId("dom-abc123", {
+      live.registerDomQueryId("dom-old111", {
         backendDOMNodeId: 555,
+        frameId: "frame-1",
+        selector: ".widget",
+        matchIndex: 0,
+        documentKey: { tabId: "tab-1", generation: 1 },
+      });
+      live.registerDomQueryId("dom-new222", {
+        backendDOMNodeId: 666,
         frameId: null,
         selector: ".widget",
         matchIndex: 0,
+        documentKey: { tabId: "tab-1", generation: 2 },
       });
-      live.clearDomQueryIds();
-      expect(live.getDomQueryRegistration("dom-abc123")).toBeNull();
+
+      const dropped = live.dropDomQueryIds(
+        (registration) => registration.documentKey?.generation === 1,
+      );
+
+      expect(dropped).toEqual(["dom-old111"]);
+      expect(live.getDomQueryRegistration("dom-old111")).toBeNull();
+      // Gone from the per-render maps too, so it can't resolve by backend ID.
+      expect(live.resolveId("dom-old111")).toBeNull();
+      expect(live.resolveFrame("dom-old111")).toBeNull();
+      expect(live.getIdForBackendNode(555)).toBeNull();
+      // And a later render does not re-merge it.
+      live.replaceWith(new ElementIdGenerator());
+      expect(live.resolveId("dom-old111")).toBeNull();
+
+      expect(live.getDomQueryRegistration("dom-new222")).not.toBeNull();
+      expect(live.resolveId("dom-new222")).toBe(666);
     });
   });
 

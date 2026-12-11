@@ -149,6 +149,9 @@ const navigateTool = defineTool({
         );
       }
 
+      // Without document tracking, nothing else marks the new document (#299).
+      deps.pageManager.advanceDocumentIfUntracked();
+
       const detailLevel: DetailLevel = detail ?? "minimal";
       const representation = await renderActivePage(deps, {
         detail: detailLevel,
@@ -200,6 +203,9 @@ const backTool = defineTool({
       // though the move succeeded, so we do not treat null as failure here.
       await page.goBack({ waitUntil: "load" });
 
+      // Without document tracking, nothing else marks the new document (#299).
+      deps.pageManager.advanceDocumentIfUntracked();
+
       const detailLevel: DetailLevel = detail ?? "minimal";
       const representation = await renderActivePage(deps, {
         detail: detailLevel,
@@ -249,6 +255,9 @@ const forwardTool = defineTool({
       // goForward() returns null for same-document (pushState) navigations
       // even though the move succeeded, so null is not treated as failure.
       await page.goForward({ waitUntil: "load" });
+
+      // Without document tracking, nothing else marks the new document (#299).
+      deps.pageManager.advanceDocumentIfUntracked();
 
       const detailLevel: DetailLevel = detail ?? "minimal";
       const representation = await renderActivePage(deps, {
@@ -306,6 +315,9 @@ const reloadTool = defineTool({
       } else {
         await page.reload({ waitUntil: "load" });
       }
+
+      // Without document tracking, nothing else marks the new document (#299).
+      deps.pageManager.advanceDocumentIfUntracked();
 
       const detailLevel: DetailLevel = detail ?? "minimal";
       const representation = await renderActivePage(deps, {

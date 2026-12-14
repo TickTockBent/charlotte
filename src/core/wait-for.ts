@@ -272,13 +272,15 @@ async function checkElementCondition(
         return targetState === "hidden" || targetState === "disabled";
       }
 
+      // The extractor omits default-valued state to keep output compact: `visible`
+      // and `enabled` are only ever set when false, so absence means true.
       switch (targetState) {
         case "visible":
-          return element.state.visible === true;
+          return element.state.visible !== false;
         case "hidden":
           return element.state.visible === false;
         case "enabled":
-          return element.state.enabled === true;
+          return element.state.enabled !== false;
         case "disabled":
           return element.state.enabled === false;
       }

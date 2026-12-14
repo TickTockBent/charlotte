@@ -9,6 +9,10 @@ This is Charlotte's canonical changelog — every release from v0.1.0 through th
 
 ## [Unreleased]
 
+### Fixed
+
+- **`charlotte_wait_for` with `state: "visible"` or `state: "enabled"` now resolves.** Before, it always timed out. To keep responses small, the renderer leaves `visible` and `enabled` out of an element's `state` when they are true and sets them only when false, but `wait_for` checked for an explicit `true`. It now treats a missing value as true. `"hidden"` and `"disabled"` were not affected. New integration tests drive all four states through the tool handler with a real `element_id`.
+
 ### Internal
 
 - CI now also tests on Node 26, the current LTS, so the test matrix is Node 22, 24 and 26. On Node 25 and later, Puppeteer 25 returns binary screenshots as a plain `Uint8Array` instead of a `Buffer`. Charlotte asks Puppeteer for base64 strings, so it is not affected, and the full suite passes on Node 26. ([#319](https://github.com/TickTockBent/charlotte/issues/319))

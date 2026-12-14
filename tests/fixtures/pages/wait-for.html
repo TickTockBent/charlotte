@@ -8,6 +8,9 @@
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { font-family: sans-serif; padding: 20px; }
     .hidden { display: none; }
+    /* Zero-sized but still in the accessibility tree, so the renderer reports
+       it with state.visible === false rather than dropping it. */
+    .collapsed { width: 0; height: 0; padding: 0; border: 0; overflow: hidden; }
   </style>
 </head>
 <body>
@@ -20,6 +23,12 @@
     <button id="add-button-btn" onclick="addDelayedButton()">Add Button After Delay</button>
     <div id="dynamic-container">
       <!-- Buttons are added here dynamically -->
+    </div>
+
+    <!-- Used for testing state: visible / hidden / enabled / disabled -->
+    <div id="state-targets">
+      <button id="visibility-target" class="collapsed">Visibility Target</button>
+      <button id="enabled-target" disabled>Enabled Target</button>
     </div>
   </main>
 

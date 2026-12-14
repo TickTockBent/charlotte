@@ -263,6 +263,136 @@ describe("charlotte_wait_for integration", () => {
     expect(parsed.error.message).toContain("JS expression threw");
   }, 5000);
 
+  // ─── CLO-720: visible / hidden / enabled / disabled with a real element_id ───
+  //
+  // The extractor omits `visible` and `enabled` when they are true, so the
+  // `=== true` checks for "visible" and "enabled" could never match and always
+  // timed out. Each test starts the element in the opposite state, flips it on an
+  // in-page timer, and expects wait_for to observe the flip.
+
+  async function findElementIdByLabel(label: string): Promise<string> {
+    const representation = await renderActivePage(deps, { source: "observe" });
+    const element = representation.interactive.find((el) => el.label.includes(label));
+    expect(element, `interactive element labelled "${label}"`).toBeDefined();
+    return element!.id;
+  }
+
+  async function readElementState(elementId: string) {
+    const representation = await renderActivePage(deps, { source: "observe" });
+    const element = representation.interactive.find((el) => el.id === elementId);
+    expect(element, `element ${elementId} in a fresh render`).toBeDefined();
+    return element!.state;
+  }
+
+  /** Run `mutation` in the page after `delayMs`, without waiting for it. */
+  async function schedulePageMutation(mutation: string, delayMs = 300): Promise<void> {
+    const page = pageManager.getActivePage();
+    await page.evaluate(
+      (mutationSource, delay) => {
+        setTimeout(() => new Function(mutationSource)(), delay);
+      },
+      mutation,
+      delayMs,
+    );
+  }
+
+  it("CLO-720: state 'visible' resolves once a hidden element becomes visible", async () => {
+    const elementId = await findElementIdByLabel("Visibility Target");
+    expect((await readElementState(elementId)).visible).toBe(false);
+
+    await schedulePageMutation(
+      "document.getElementById('visibility-target').classList.remove('collapsed')",
+    );
+    const result = await (waitForTool as any).handler({
+      element_id: elementId,
+      state: "visible",
+      timeout: 3000,
+    });
+
+    expect(result.isError).toBeFalsy();
+    // The extractor reports visibility by omitting the property.
+    expect((await readElementState(elementId)).visible).toBeUndefined();
+  }, 10000);
+
+  it("CLO-720: state 'hidden' resolves once a visible element becomes hidden", async () => {
+    const page = pageManager.getActivePage();
+    await page.evaluate(() =>
+      document.getElementById("visibility-target")!.classList.remove("collapsed"),
+    );
+    const elementId = await findElementIdByLabel("Visibility Target");
+    expect((await readElementState(elementId)).visible).toBeUndefined();
+
+    await schedulePageMutation(
+      "document.getElementById('visibility-target').classList.add('collapsed')",
+    );
+    const result = await (waitForTool as any).handler({
+      element_id: elementId,
+      state: "hidden",
+      timeout: 3000,
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect((await readElementState(elementId)).visible).toBe(false);
+  }, 10000);
+
+  it("CLO-720: state 'enabled' resolves once a disabled element becomes enabled", async () => {
+    const elementId = await findElementIdByLabel("Enabled Target");
+    expect((await readElementState(elementId)).enabled).toBe(false);
+
+    await schedulePageMutation("document.getElementById('enabled-target').disabled = false");
+    const result = await (waitForTool as any).handler({
+      element_id: elementId,
+      state: "enabled",
+      timeout: 3000,
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect((await readElementState(elementId)).enabled).toBeUndefined();
+  }, 10000);
+
+  it("CLO-720: state 'disabled' resolves once an enabled element becomes disabled", async () => {
+    const page = pageManager.getActivePage();
+    await page.evaluate(() => {
+      (document.getElementById("enabled-target") as HTMLButtonElement).disabled = false;
+    });
+    const elementId = await findElementIdByLabel("Enabled Target");
+    expect((await readElementState(elementId)).enabled).toBeUndefined();
+
+    await schedulePageMutation("document.getElementById('enabled-target').disabled = true");
+    const result = await (waitForTool as any).handler({
+      element_id: elementId,
+      state: "disabled",
+      timeout: 3000,
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect((await readElementState(elementId)).enabled).toBe(false);
+  }, 10000);
+
+  it("CLO-720: state 'visible' still times out while the element stays hidden", async () => {
+    const elementId = await findElementIdByLabel("Visibility Target");
+    const result = await (waitForTool as any).handler({
+      element_id: elementId,
+      state: "visible",
+      timeout: 500,
+    });
+
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(result.content[0].text).error.code).toBe("TIMEOUT");
+  }, 5000);
+
+  it("CLO-720: state 'enabled' still times out while the element stays disabled", async () => {
+    const elementId = await findElementIdByLabel("Enabled Target");
+    const result = await (waitForTool as any).handler({
+      element_id: elementId,
+      state: "enabled",
+      timeout: 500,
+    });
+
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(result.content[0].text).error.code).toBe("TIMEOUT");
+  }, 5000);
+
   // ─── Bonus: timeout response uses stripped page representation ───────────────
 
   it("bonus: timeout response uses stripped page representation (no redundant arrays)", async () => {

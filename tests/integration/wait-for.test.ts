@@ -263,7 +263,7 @@ describe("charlotte_wait_for integration", () => {
     expect(parsed.error.message).toContain("JS expression threw");
   }, 5000);
 
-  // ─── CLO-720: visible / hidden / enabled / disabled with a real element_id ───
+  // ─── state: visible / hidden / enabled / disabled with a real element_id ─────
   //
   // The extractor omits `visible` and `enabled` when they are true, so the
   // `=== true` checks for "visible" and "enabled" could never match and always
@@ -296,7 +296,7 @@ describe("charlotte_wait_for integration", () => {
     );
   }
 
-  it("CLO-720: state 'visible' resolves once a hidden element becomes visible", async () => {
+  it("state 'visible' resolves once a hidden element becomes visible", async () => {
     const elementId = await findElementIdByLabel("Visibility Target");
     expect((await readElementState(elementId)).visible).toBe(false);
 
@@ -314,7 +314,7 @@ describe("charlotte_wait_for integration", () => {
     expect((await readElementState(elementId)).visible).toBeUndefined();
   }, 10000);
 
-  it("CLO-720: state 'hidden' resolves once a visible element becomes hidden", async () => {
+  it("state 'hidden' resolves once a visible element becomes hidden", async () => {
     const page = pageManager.getActivePage();
     await page.evaluate(() =>
       document.getElementById("visibility-target")!.classList.remove("collapsed"),
@@ -335,7 +335,7 @@ describe("charlotte_wait_for integration", () => {
     expect((await readElementState(elementId)).visible).toBe(false);
   }, 10000);
 
-  it("CLO-720: state 'enabled' resolves once a disabled element becomes enabled", async () => {
+  it("state 'enabled' resolves once a disabled element becomes enabled", async () => {
     const elementId = await findElementIdByLabel("Enabled Target");
     expect((await readElementState(elementId)).enabled).toBe(false);
 
@@ -350,7 +350,7 @@ describe("charlotte_wait_for integration", () => {
     expect((await readElementState(elementId)).enabled).toBeUndefined();
   }, 10000);
 
-  it("CLO-720: state 'disabled' resolves once an enabled element becomes disabled", async () => {
+  it("state 'disabled' resolves once an enabled element becomes disabled", async () => {
     const page = pageManager.getActivePage();
     await page.evaluate(() => {
       (document.getElementById("enabled-target") as HTMLButtonElement).disabled = false;
@@ -369,7 +369,7 @@ describe("charlotte_wait_for integration", () => {
     expect((await readElementState(elementId)).enabled).toBe(false);
   }, 10000);
 
-  it("CLO-720: state 'visible' still times out while the element stays hidden", async () => {
+  it("state 'visible' still times out while the element stays hidden", async () => {
     const elementId = await findElementIdByLabel("Visibility Target");
     const result = await (waitForTool as any).handler({
       element_id: elementId,
@@ -381,7 +381,7 @@ describe("charlotte_wait_for integration", () => {
     expect(JSON.parse(result.content[0].text).error.code).toBe("TIMEOUT");
   }, 5000);
 
-  it("CLO-720: state 'enabled' still times out while the element stays disabled", async () => {
+  it("state 'enabled' still times out while the element stays disabled", async () => {
     const elementId = await findElementIdByLabel("Enabled Target");
     const result = await (waitForTool as any).handler({
       element_id: elementId,

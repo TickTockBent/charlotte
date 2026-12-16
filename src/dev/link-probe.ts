@@ -18,16 +18,27 @@
  *   classified before it is requested. A public link that 302s to an internal
  *   host is stopped at the redirect.
  * - DNS failures **fail closed**: the link is not probed.
+ * - URLs with embedded credentials (`http://user:pass@host/`) are refused at
+ *   every hop; `node:http` would otherwise send them as a Basic
+ *   `Authorization` header.
  */
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import { resolveAndClassifyHost, type LookupAll } from "../browser/navigation-guard.js";
+import { PACKAGE_VERSION } from "../version.js";
 
 /** Default number of redirects followed before giving up. */
 export const DEFAULT_MAX_REDIRECTS = 5;
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * Sent on every probe. `node:http` sends no User-Agent by default, and some
+ * sites (e.g. Wikipedia, Reddit) answer a UA-less request with 403, which the
+ * audit would report as a broken link.
+ */
+export const LINK_PROBE_USER_AGENT = `Charlotte-dev-audit/${PACKAGE_VERSION} (+https://github.com/TickTockBent/charlotte)`;
 
 export interface LinkProbeOptions {
   /** CIDR carve-outs from the deny-set (config `allowPrivateNetworks`). */
@@ -90,7 +101,13 @@ function headRequestPinned(
   return new Promise((resolve, reject) => {
     const request = transport.request(
       targetUrl,
-      { method: "HEAD", agent: false, signal, lookup: pinnedLookup },
+      {
+        method: "HEAD",
+        agent: false,
+        signal,
+        lookup: pinnedLookup,
+        headers: { "User-Agent": LINK_PROBE_USER_AGENT, Accept: "*/*" },
+      },
       (response) => {
         const locationHeader = response.headers.location;
         resolve({ status: response.statusCode ?? 0, location: locationHeader });
@@ -113,6 +130,12 @@ async function followRedirectsGuarded(
   let currentUrl = startUrl;
 
   for (let hopIndex = 0; hopIndex <= maxRedirects; hopIndex++) {
+    // The overall timer has already resolved the result; don't spend a DNS
+    // lookup or a request on a hop nobody will see.
+    if (signal.aborted) {
+      return { outcome: "failed", url: currentUrl, error: "timeout" };
+    }
+
     let parsedUrl: URL;
     try {
       parsedUrl = new URL(currentUrl);
@@ -120,6 +143,10 @@ async function followRedirectsGuarded(
       return { outcome: "blocked", url: currentUrl, reason: "unsupported-url" };
     }
     if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+      return { outcome: "blocked", url: currentUrl, reason: "unsupported-url" };
+    }
+    // Embedded credentials would become a Basic Authorization header.
+    if (parsedUrl.username !== "" || parsedUrl.password !== "") {
       return { outcome: "blocked", url: currentUrl, reason: "unsupported-url" };
     }
 

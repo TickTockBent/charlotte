@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vites
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Page, CDPSession } from "puppeteer";
-import { probeLink } from "../../../src/dev/link-probe.js";
+import { probeLink, LINK_PROBE_USER_AGENT } from "../../../src/dev/link-probe.js";
 import { Auditor } from "../../../src/dev/auditor.js";
 import type { LookupAll } from "../../../src/browser/navigation-guard.js";
 
@@ -21,6 +21,7 @@ let testServer: http.Server;
 let serverPort: number;
 let serverOrigin: string;
 const requestLog: Array<{ method: string; path: string; host: string }> = [];
+const requestHeadersLog: http.IncomingHttpHeaders[] = [];
 
 beforeAll(async () => {
   testServer = http.createServer((request, response) => {
@@ -30,6 +31,7 @@ beforeAll(async () => {
       path: requestUrl.pathname,
       host: request.headers.host ?? "",
     });
+    requestHeadersLog.push(request.headers);
 
     switch (requestUrl.pathname) {
       case "/ok":
@@ -62,6 +64,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   requestLog.length = 0;
+  requestHeadersLog.length = 0;
 });
 
 function redirectTo(targetUrl: string): string {
@@ -82,6 +85,23 @@ describe("probeLink — allowed hosts", () => {
     expect(requestLog).toEqual([
       { method: "HEAD", path: "/missing", host: `127.0.0.1:${serverPort}` },
     ]);
+  });
+
+  it("sends a descriptive User-Agent and Accept header", async () => {
+    // node:http sends no User-Agent by default; some sites 403 a UA-less
+    // request, which the audit would report as a broken link.
+    await probeLink(`${serverOrigin}/ok`, {
+      allowlist: PUBLIC_ALLOWLIST,
+      timeoutMs: PROBE_TIMEOUT_MS,
+    });
+    expect(LINK_PROBE_USER_AGENT).toMatch(
+      /^Charlotte-dev-audit\/\d+\.\d+\.\d+\S* \(\+https:\/\/github\.com\/TickTockBent\/charlotte\)$/,
+    );
+    expect(requestHeadersLog).toHaveLength(1);
+    expect(requestHeadersLog[0]).toMatchObject({
+      "user-agent": LINK_PROBE_USER_AGENT,
+      accept: "*/*",
+    });
   });
 
   it("follows a redirect to an allowed host", async () => {
@@ -179,6 +199,22 @@ describe("probeLink — redirects into internal hosts", () => {
     expect(requestLog.map((entry) => entry.path)).toEqual(["/redirect"]);
   });
 
+  it("refuses a redirect to a URL with embedded credentials", async () => {
+    const credentialedTarget = `http://user:secret@127.0.0.1:${serverPort}/ok`;
+    const result = await probeLink(redirectTo(credentialedTarget), {
+      allowlist: PUBLIC_ALLOWLIST,
+      timeoutMs: PROBE_TIMEOUT_MS,
+    });
+    expect(result).toMatchObject({
+      outcome: "blocked",
+      url: credentialedTarget,
+      reason: "unsupported-url",
+    });
+    // The credentialed hop was never requested.
+    expect(requestLog.map((entry) => entry.path)).toEqual(["/redirect"]);
+    expect(requestHeadersLog.some((headers) => headers.authorization !== undefined)).toBe(false);
+  });
+
   it("refuses a redirect to a non-HTTP scheme", async () => {
     const result = await probeLink(redirectTo("file:///etc/passwd"), {
       allowlist: PUBLIC_ALLOWLIST,
@@ -241,6 +277,31 @@ describe("probeLink — direct internal links", () => {
     });
     expect(result).toMatchObject({ outcome: "blocked", reason: "denied-range", ip: "10.0.0.5" });
   });
+});
+
+describe("probeLink — embedded credentials", () => {
+  // node:http would turn userinfo into a Basic Authorization header.
+  const credentialedLinks = [
+    { userinfo: "user:secret@", note: "username and password" },
+    { userinfo: "user@", note: "username only" },
+    { userinfo: ":secret@", note: "password only" },
+  ];
+
+  for (const { userinfo, note } of credentialedLinks) {
+    it(`does not probe a link with ${note}`, async () => {
+      const credentialedUrl = `http://${userinfo}127.0.0.1:${serverPort}/ok`;
+      const result = await probeLink(credentialedUrl, {
+        allowlist: PUBLIC_ALLOWLIST,
+        timeoutMs: PROBE_TIMEOUT_MS,
+      });
+      expect(result).toEqual({
+        outcome: "blocked",
+        url: credentialedUrl,
+        reason: "unsupported-url",
+      });
+      expect(requestLog).toHaveLength(0);
+    });
+  }
 });
 
 describe("probeLink — DNS failure fails closed", () => {

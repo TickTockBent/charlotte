@@ -214,7 +214,9 @@ const devAuditTool = defineTool({
       const page = deps.pageManager.getActivePage();
       const session = await page.createCDPSession();
 
-      const auditor = new Auditor();
+      const auditor = new Auditor({
+        allowPrivateNetworks: deps.config.navigationGuard.allowPrivateNetworks,
+      });
       const categories = checks as AuditCategory[] | undefined;
 
       logger.info("Running dev audit", {

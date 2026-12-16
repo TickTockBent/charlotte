@@ -1,4 +1,5 @@
-import type { Page, Dialog, Browser } from "puppeteer";
+import { CDPSessionEvent } from "puppeteer";
+import type { Page, Dialog, Browser, CDPSession, Protocol } from "puppeteer";
 import type { BrowserManager } from "./browser-manager.js";
 import type { CDPSessionManager } from "./cdp-session.js";
 import type { PendingDialog } from "../types/page-representation.js";
@@ -30,16 +31,128 @@ export interface NetworkRequest {
   timestamp: string;
 }
 
+/**
+ * Identity of one document in one tab (#299, #300). `generation` increments on
+ * every cross-document main-frame commit in that tab, and on nothing else:
+ * same-document navigations (pushState, replaceState, hash changes) and
+ * subframe navigations leave it unchanged. Two keys are the same document
+ * exactly when both fields match.
+ */
+export interface DocumentKey {
+  tabId: string;
+  generation: number;
+}
+
+/** True when both keys are present and name the same document in the same tab. */
+export function isSameDocument(
+  firstKey: DocumentKey | null | undefined,
+  secondKey: DocumentKey | null | undefined,
+): boolean {
+  if (!firstKey || !secondKey) return false;
+  return firstKey.tabId === secondKey.tabId && firstKey.generation === secondKey.generation;
+}
+
 const MAX_CONSOLE_MESSAGES = 1000;
 const MAX_NETWORK_REQUESTS = 1000;
+
+/**
+ * A recorded network response plus the CDP request ID, which is kept only so a
+ * document commit can tell the new document's own navigation response apart
+ * from the previous document's traffic. Never exposed by the public getters.
+ */
+interface RecordedNetworkRequest extends NetworkRequest {
+  requestId: string | null;
+}
 
 interface ManagedPage {
   id: string;
   page: Page;
   consoleMessages: ConsoleMessage[];
-  networkRequests: NetworkRequest[];
+  networkRequests: RecordedNetworkRequest[];
   pendingDialog: Dialog | null;
   pendingDialogInfo: PendingDialog | null;
+  /** See {@link DocumentKey}. Starts at 0 and only ever increments. */
+  documentGeneration: number;
+  /**
+   * True once `trackDocumentCommits` has installed its commit listener. False
+   * when Puppeteer's primary session was unavailable; see
+   * {@link PageManager.advanceDocumentIfUntracked} for that fallback.
+   */
+  documentTrackingActive: boolean;
+  /** Removes the raw CDP listeners installed by `trackDocumentCommits`. */
+  stopDocumentTracking: () => void;
+}
+
+function createManagedPage(id: string, page: Page): ManagedPage {
+  return {
+    id,
+    page,
+    consoleMessages: [],
+    networkRequests: [],
+    pendingDialog: null,
+    pendingDialogInfo: null,
+    documentGeneration: 0,
+    documentTrackingActive: false,
+    stopDocumentTracking: () => {},
+  };
+}
+
+/**
+ * The CDP session Puppeteer itself uses for the page's primary target.
+ *
+ * `Page._client()` is Puppeteer-internal (absent from its public types), but it
+ * is the only session whose events are dispatched in the same synchronous order
+ * as the ones Puppeteer turns into `console` and `response` events. A separate
+ * `createCDPSession()` session would have its own message stream, so a commit
+ * seen there could be ordered after the new document's first console message.
+ * Returns null if a future Puppeteer drops the method. Document tracking is
+ * then off for that tab (with a warning) rather than crashing it, and Charlotte
+ * degrades to its pre-#299 behavior there:
+ * - Console and network errors reset only when `charlotte_navigate` or
+ *   `charlotte_reload` clears them, so a click, submit or page-initiated
+ *   navigation still carries the previous page's errors.
+ * - The document generation advances only when `charlotte_navigate`,
+ *   `charlotte_back`, `charlotte_forward` or `charlotte_reload` succeeds (see
+ *   `advanceDocumentIfUntracked`), so `dom-` IDs survive a navigation that
+ *   any other tool or the page itself caused.
+ * - `renderAfterAction` decides "page replaced" from the URL's origin and path
+ *   (`isCrossDocumentNavigation`), so a query-only page load or a same-URL form
+ *   POST gets an element-level diff again (#300).
+ */
+function getPrimaryClient(page: Page): CDPSession | null {
+  const clientAccessor = (page as unknown as { _client?: unknown })._client;
+  if (typeof clientAccessor !== "function") return null;
+  const client = (clientAccessor as () => unknown).call(page);
+  return client && typeof (client as CDPSession).on === "function" ? (client as CDPSession) : null;
+}
+
+/**
+ * The tab-target session above a page's primary session, which emits
+ * Puppeteer's internal `CDPSessionEvent.Swapped` when a prerendered page is
+ * activated and the primary target is replaced. Internal API, so null when
+ * unavailable.
+ */
+function getTabTargetClient(primaryClient: CDPSession): CDPSession | null {
+  const parentAccessor = (primaryClient as unknown as { parentSession?: unknown }).parentSession;
+  if (typeof parentAccessor !== "function") return null;
+  const parent = (parentAccessor as () => unknown).call(primaryClient);
+  return parent && typeof (parent as CDPSession).on === "function" ? (parent as CDPSession) : null;
+}
+
+/** Puppeteer's internal swap event symbol (prerender activation), or null. */
+function getSwappedEventName(): symbol | null {
+  const swapped = (CDPSessionEvent as unknown as Record<string, unknown>).Swapped;
+  return typeof swapped === "symbol" ? swapped : null;
+}
+
+/**
+ * Puppeteer's internal CDP request ID for a response's request, or null.
+ * For a navigation request it equals the CDP `loaderId` of the document it
+ * loads, which is how a commit recognises its own navigation response.
+ */
+function getRequestId(request: unknown): string | null {
+  const requestId = (request as { id?: unknown }).id;
+  return typeof requestId === "string" ? requestId : null;
 }
 
 let nextTabIdCounter = 1;
@@ -151,6 +264,7 @@ export class PageManager {
         managedPage.networkRequests.shift();
       }
       managedPage.networkRequests.push({
+        requestId: getRequestId(response.request()),
         url: response.url(),
         method: response.request().method(),
         status: response.status(),
@@ -194,6 +308,8 @@ export class PageManager {
       }
     });
 
+    this.trackDocumentCommits(managedPage);
+
     // Clear stale dialog references on main-frame navigation only.
     // Subframe navigations (iframes, ads, embeds) must not wipe dialog state.
     page.on("framenavigated", (frame) => {
@@ -225,6 +341,7 @@ export class PageManager {
 
     // Auto-clean when a page closes itself (window.close(), site-initiated)
     page.on("close", () => {
+      managedPage.stopDocumentTracking();
       if (this.cdpSessionManager) {
         this.cdpSessionManager.clearPageFrameSessions(page);
       }
@@ -240,18 +357,132 @@ export class PageManager {
   }
 
   /**
+   * Reset per-document state whenever the tab commits a new main-frame
+   * document (#299, #300), however the navigation started: a Charlotte tool, a
+   * link click, a form submit, `location.href`, a meta refresh, or a reload.
+   *
+   * The signal is the raw CDP `Page.frameNavigated` event on Puppeteer's own
+   * primary session, filtered to the main frame (no `parentId`). Chromium sends
+   * it once per committed cross-document navigation and never for same-document
+   * ones, which arrive as `Page.navigatedWithinDocument` instead. Puppeteer's
+   * page-level `framenavigated` event is not usable here: it fires for both.
+   *
+   * The handler runs synchronously in CDP message order, and a document cannot
+   * run script or start subresource loads before it commits. So everything the
+   * new document logs or loads is recorded after the reset, and survives it.
+   * Its own navigation response can arrive before the commit; that entry is
+   * kept by matching its request ID against the commit's `loaderId`.
+   */
+  private trackDocumentCommits(managedPage: ManagedPage): void {
+    const primaryClient = getPrimaryClient(managedPage.page);
+    if (!primaryClient) {
+      logger.warn(
+        "Document tracking unavailable: Puppeteer no longer exposes the page's primary CDP session. Falling back to tool-driven resets: errors and dom- IDs reset only on charlotte_navigate/back/forward/reload, and the navigation delta is decided by URL origin and path.",
+        { tabId: managedPage.id },
+      );
+      return;
+    }
+
+    let boundClient: CDPSession = primaryClient;
+    const onFrameNavigated = (event: Protocol.Page.FrameNavigatedEvent): void => {
+      if (event.frame.parentId) return; // Subframe navigation: not a new main document.
+      this.handleDocumentCommit(managedPage, event.frame.loaderId);
+    };
+    boundClient.on("Page.frameNavigated", onFrameNavigated);
+    managedPage.documentTrackingActive = true;
+
+    // Prerender activation (speculation rules) swaps in a different primary
+    // target instead of committing a navigation on the current one. Follow the
+    // swap so later commits are still seen, and count the activation itself as
+    // a new document.
+    const tabTargetClient = getTabTargetClient(primaryClient);
+    const swappedEventName = getSwappedEventName();
+    const onSwapped = (newClient: unknown): void => {
+      if (!newClient || typeof (newClient as CDPSession).on !== "function") return;
+      boundClient.off("Page.frameNavigated", onFrameNavigated);
+      boundClient = newClient as CDPSession;
+      boundClient.on("Page.frameNavigated", onFrameNavigated);
+      this.handleDocumentCommit(managedPage, null);
+    };
+    const swapEmitter = tabTargetClient as unknown as {
+      on(event: symbol, handler: (payload: unknown) => void): void;
+      off(event: symbol, handler: (payload: unknown) => void): void;
+    } | null;
+    if (swapEmitter && swappedEventName) {
+      swapEmitter.on(swappedEventName, onSwapped);
+    }
+
+    managedPage.stopDocumentTracking = () => {
+      managedPage.documentTrackingActive = false;
+      boundClient.off("Page.frameNavigated", onFrameNavigated);
+      if (swapEmitter && swappedEventName) {
+        swapEmitter.off(swappedEventName, onSwapped);
+      }
+    };
+  }
+
+  /**
+   * A new main-frame document committed in this tab: bump its generation and
+   * drop the previous document's console messages and network responses.
+   * `loaderId` is the committed document's CDP loader ID (null for a prerender
+   * activation, where it is not known); a recorded response whose request ID
+   * matches it is the new document's own navigation response and is kept.
+   *
+   * Deliberately leaves `lastNavigationBlock` alone: that is session-level and
+   * cleared per navigation attempt by {@link clearErrors} (D14).
+   */
+  private handleDocumentCommit(managedPage: ManagedPage, loaderId: string | null): void {
+    managedPage.documentGeneration++;
+    managedPage.consoleMessages = [];
+    managedPage.networkRequests = loaderId
+      ? managedPage.networkRequests.filter((entry) => entry.requestId === loaderId)
+      : [];
+  }
+
+  /**
+   * The document currently loaded in a tab (the active tab by default), or
+   * null when that tab doesn't exist. Compare keys with {@link isSameDocument}.
+   */
+  getDocumentKey(tabId?: string): DocumentKey | null {
+    const resolvedTabId = tabId ?? this.activeTabId;
+    if (!resolvedTabId) return null;
+    const managedPage = this.pages.get(resolvedTabId);
+    if (!managedPage) return null;
+    return { tabId: resolvedTabId, generation: managedPage.documentGeneration };
+  }
+
+  /**
+   * True when the tab (the active tab by default) has document tracking, i.e.
+   * its generation follows the browser's commit signal. False for an unknown
+   * tab, and for a tab whose primary CDP session was unavailable.
+   */
+  isDocumentTrackingActive(tabId?: string): boolean {
+    const resolvedTabId = tabId ?? this.activeTabId;
+    if (!resolvedTabId) return false;
+    return this.pages.get(resolvedTabId)?.documentTrackingActive ?? false;
+  }
+
+  /**
+   * Fallback for a tab without document tracking: called by navigate, back,
+   * forward and reload after a successful navigation, it advances the tab's
+   * generation so its `dom-` IDs are invalidated (the pre-#299 behavior of
+   * `clearDomQueryIds()` in those tools). A no-op for a tracked tab, whose
+   * generation already advanced on the real commit, and for an unknown tab.
+   */
+  advanceDocumentIfUntracked(tabId?: string): void {
+    const resolvedTabId = tabId ?? this.activeTabId;
+    if (!resolvedTabId) return;
+    const managedPage = this.pages.get(resolvedTabId);
+    if (!managedPage || managedPage.documentTrackingActive) return;
+    managedPage.documentGeneration++;
+  }
+
+  /**
    * Register a popup page as a managed tab. Called by the popup event handler.
    */
   private registerPopupPage(popupPage: Page): void {
     const popupTabId = generateTabId();
-    const managedPopup: ManagedPage = {
-      id: popupTabId,
-      page: popupPage,
-      consoleMessages: [],
-      networkRequests: [],
-      pendingDialog: null,
-      pendingDialogInfo: null,
-    };
+    const managedPopup = createManagedPage(popupTabId, popupPage);
 
     this.wirePageListeners(managedPopup);
     // The popup handler is synchronous; apply scripts best-effort in the
@@ -289,14 +520,7 @@ export class PageManager {
     await this.applyInitScripts(page);
     const tabId = generateTabId();
 
-    const managedPage: ManagedPage = {
-      id: tabId,
-      page,
-      consoleMessages: [],
-      networkRequests: [],
-      pendingDialog: null,
-      pendingDialogInfo: null,
-    };
+    const managedPage = createManagedPage(tabId, page);
 
     this.wirePageListeners(managedPage);
 
@@ -325,14 +549,7 @@ export class PageManager {
     for (const page of existingPages) {
       await this.applyInitScripts(page);
       const tabId = generateTabId();
-      const managedPage: ManagedPage = {
-        id: tabId,
-        page,
-        consoleMessages: [],
-        networkRequests: [],
-        pendingDialog: null,
-        pendingDialogInfo: null,
-      };
+      const managedPage = createManagedPage(tabId, page);
 
       this.wirePageListeners(managedPage);
       this.pages.set(tabId, managedPage);
@@ -373,6 +590,7 @@ export class PageManager {
     managedPage.page.removeAllListeners("framedetached");
     managedPage.page.removeAllListeners("popup");
     managedPage.page.removeAllListeners("close");
+    managedPage.stopDocumentTracking();
 
     // Remove from the map FIRST so cleanup always completes, even if the
     // underlying connection is dead. page.close() throws on a crashed browser;
@@ -404,6 +622,19 @@ export class PageManager {
    */
   reset(): void {
     const tabCount = this.pages.size;
+    // Detach each tab's raw CDP commit listeners before dropping the tab, as
+    // close() and closeTab() do. One failure (e.g. a dead session) must not
+    // leave the remaining tabs' listeners attached.
+    for (const managedPage of this.pages.values()) {
+      try {
+        managedPage.stopDocumentTracking();
+      } catch (error: unknown) {
+        logger.debug("Failed to stop document tracking during reset", {
+          tabId: managedPage.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
     this.pages.clear();
     this.activeTabId = null;
     this.newTabQueue = [];
@@ -507,7 +738,7 @@ export class PageManager {
     if (!this.activeTabId) return [];
     const managedPage = this.pages.get(this.activeTabId);
     if (!managedPage) return [];
-    return [...managedPage.networkRequests];
+    return managedPage.networkRequests.map(({ requestId: _requestId, ...request }) => request);
   }
 
   clearConsoleMessages(): void {

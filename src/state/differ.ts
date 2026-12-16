@@ -61,6 +61,11 @@ export function diffRepresentations(
  * True when two URLs represent different documents (origin or pathname differ).
  * Hash/query-only changes count as the same document. Unparseable URLs fall
  * back to strict string inequality.
+ *
+ * Fallback only: renderAfterAction uses this when the active tab has no
+ * document tracking (see PageManager's `getPrimaryClient`). With tracking, the
+ * browser's commit signal decides, and this heuristic is wrong for query-only
+ * page loads and same-URL form POSTs (#300).
  */
 export function isCrossDocumentNavigation(fromUrl: string, toUrl: string): boolean {
   if (fromUrl === toUrl) return false;
@@ -75,9 +80,10 @@ export function isCrossDocumentNavigation(fromUrl: string, toUrl: string): boole
 
 /**
  * Build a collapsed "navigation" diff: the page was replaced, so an
- * element-level add/remove diff is pure noise. Carries only the url (and title,
- * if changed) transition plus a human summary. Used by renderAfterAction when an
- * interaction causes a cross-document navigation (finding G3 / decision D11).
+ * element-level add/remove diff is pure noise. Carries only the url and title
+ * transitions (each only if it changed) plus a human summary. Used by renderAfterAction when an
+ * interaction replaced the document (finding G3 / decision D11). Whether it did
+ * is decided by the caller from the browser's document-commit signal, not here.
  */
 export function buildNavigationDiff(
   fromRepresentation: PageRepresentation,
@@ -85,14 +91,17 @@ export function buildNavigationDiff(
   fromSnapshotId: number,
   toSnapshotId: number,
 ): SnapshotDiff {
-  const changes: DiffChange[] = [
-    {
+  const changes: DiffChange[] = [];
+  // A new document can load at the same URL (a form POST back to itself, a
+  // reload), so only report the properties that actually changed.
+  if (fromRepresentation.url !== toRepresentation.url) {
+    changes.push({
       type: "changed",
       property: "url",
       from: fromRepresentation.url,
       to: toRepresentation.url,
-    },
-  ];
+    });
+  }
   if (fromRepresentation.title !== toRepresentation.title) {
     changes.push({
       type: "changed",

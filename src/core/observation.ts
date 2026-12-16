@@ -46,6 +46,10 @@ export async function findBySelector(
   deps: SessionContext,
   selector: string,
 ): Promise<DOMElementResult[]> {
+  // Read the document identity before querying, so a navigation that commits
+  // mid-query leaves the registrations stamped with the older document and
+  // therefore stale, never the reverse (#299).
+  const documentKey = deps.pageManager.getDocumentKey();
   const cdpSession = await page.createCDPSession();
   try {
     // Get the document root
@@ -116,6 +120,7 @@ export async function findBySelector(
           frameId: null,
           selector,
           matchIndex: rawMatchIndex,
+          documentKey,
         });
 
         results.push({

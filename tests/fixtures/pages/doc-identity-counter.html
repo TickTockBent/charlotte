@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <link rel="icon" href="data:,">
+  <title>Doc Identity Counter</title>
+</head>
+<body>
+  <main>
+    <h1>Counter</h1>
+    <p id="count">Clicked 0 times</p>
+    <button id="increment" onclick="window.clickCount = (window.clickCount || 0) + 1; document.getElementById('count').textContent = 'Clicked ' + window.clickCount + ' times';">Increment</button>
+  </main>
+</body>
+</html>

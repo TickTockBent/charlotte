@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <link rel="icon" href="data:,">
+  <title>Same Document Changes</title>
+</head>
+<body>
+  <main>
+    <h1>Same document</h1>
+    <p id="status">Initial state</p>
+    <button id="push" onclick="history.pushState({}, '', '?view=pushed'); document.getElementById('status').textContent = 'Pushed state';">Push state</button>
+    <button id="mutate" onclick="document.getElementById('status').textContent = 'Mutated'; const extra = document.createElement('button'); extra.textContent = 'Added button'; document.querySelector('main').appendChild(extra);">Mutate DOM</button>
+    <a id="hash" href="#details" onclick="document.getElementById('status').textContent = 'Hash changed';">Jump to details</a>
+    <button id="frame" onclick="document.getElementById('child').src = 'doc-identity-b.html'; document.getElementById('status').textContent = 'Frame navigated';">Navigate frame</button>
+    <iframe id="child" title="child frame" src="doc-identity-c.html"></iframe>
+    <section id="details"><h2>Details</h2></section>
+  </main>
+  <script>console.error("boom from the same-document page");</script>
+</body>
+</html>

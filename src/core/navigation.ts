@@ -109,7 +109,11 @@ const navigateTool = defineTool({
 
       logger.info("Navigating", { url, waitUntil: waitUntilValue });
 
-      // Clear errors before navigation
+      // Clear errors before navigation. A successful navigation also resets
+      // console/network errors and dom- IDs when the new document commits
+      // (PageManager document tracking, #299); this call is still needed to
+      // clear lastNavigationBlock per attempt (D14), including attempts that
+      // fail before anything commits.
       deps.pageManager.clearErrors();
 
       try {
@@ -145,9 +149,8 @@ const navigateTool = defineTool({
         );
       }
 
-      // dom- selector registrations are scoped to the document they were
-      // created against; drop them on cross-document navigation (#191).
-      deps.elementIdGenerator.clearDomQueryIds();
+      // Without document tracking, nothing else marks the new document (#299).
+      deps.pageManager.advanceDocumentIfUntracked();
 
       const detailLevel: DetailLevel = detail ?? "minimal";
       const representation = await renderActivePage(deps, {
@@ -200,8 +203,8 @@ const backTool = defineTool({
       // though the move succeeded, so we do not treat null as failure here.
       await page.goBack({ waitUntil: "load" });
 
-      // Only fire on actual navigation success (#191).
-      deps.elementIdGenerator.clearDomQueryIds();
+      // Without document tracking, nothing else marks the new document (#299).
+      deps.pageManager.advanceDocumentIfUntracked();
 
       const detailLevel: DetailLevel = detail ?? "minimal";
       const representation = await renderActivePage(deps, {
@@ -253,8 +256,8 @@ const forwardTool = defineTool({
       // even though the move succeeded, so null is not treated as failure.
       await page.goForward({ waitUntil: "load" });
 
-      // Only fire on actual navigation success (#191).
-      deps.elementIdGenerator.clearDomQueryIds();
+      // Without document tracking, nothing else marks the new document (#299).
+      deps.pageManager.advanceDocumentIfUntracked();
 
       const detailLevel: DetailLevel = detail ?? "minimal";
       const representation = await renderActivePage(deps, {
@@ -312,6 +315,9 @@ const reloadTool = defineTool({
       } else {
         await page.reload({ waitUntil: "load" });
       }
+
+      // Without document tracking, nothing else marks the new document (#299).
+      deps.pageManager.advanceDocumentIfUntracked();
 
       const detailLevel: DetailLevel = detail ?? "minimal";
       const representation = await renderActivePage(deps, {

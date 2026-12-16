@@ -8,12 +8,15 @@
  * the live gate.
  *
  * D11 fixed this in src/state/differ.ts: when renderAfterAction
- * (src/core/tool-helpers.ts) detects the click crossed documents
- * (isCrossDocumentNavigation), the delta collapses to buildNavigationDiff's
- * compact navigation summary instead of the full element-level diff.
+ * (src/core/tool-helpers.ts) detects the click crossed documents, the delta
+ * collapses to buildNavigationDiff's compact navigation summary instead of the
+ * full element-level diff. Since #300 "crossed documents" comes from the
+ * browser's document-commit signal (PageManager document tracking), not from
+ * comparing URLs; tests/integration/document-identity.test.ts covers the cases
+ * the old URL heuristic got wrong.
  *
- * D11 shipped with unit coverage of isCrossDocumentNavigation/
- * buildNavigationDiff in isolation only. This test is the missing
+ * D11 shipped with unit coverage of the URL heuristic and buildNavigationDiff
+ * in isolation only. This test is the missing
  * integration guard: it drives a real charlotte_click through the MCP
  * harness against a served fixture pair and asserts the actual tool
  * response's `delta` field is the collapsed form — the only test that would

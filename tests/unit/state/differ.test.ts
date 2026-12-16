@@ -624,7 +624,9 @@ describe("diffRepresentations", () => {
   });
 });
 
-describe("isCrossDocumentNavigation", () => {
+// Fallback only: renderAfterAction uses this when the active tab has no
+// document tracking. With tracking, the commit signal decides (#300).
+describe("isCrossDocumentNavigation (untracked-tab fallback)", () => {
   it("returns false for identical URLs", () => {
     expect(isCrossDocumentNavigation("https://example.com/a", "https://example.com/a")).toBe(false);
   });
@@ -657,6 +659,27 @@ describe("isCrossDocumentNavigation", () => {
 });
 
 describe("buildNavigationDiff", () => {
+  it("omits the url entry when a new document loads at the same URL (form POST to self)", () => {
+    const before = createMockRepresentation({ url: "https://example.com/form", title: "Form" });
+    const after = createMockRepresentation({ url: "https://example.com/form", title: "Form" });
+
+    const diff = buildNavigationDiff(before, after, 3, 4);
+
+    expect(diff.changes).toEqual([]);
+    expect(diff.summary).toContain("page replaced");
+  });
+
+  it("reports only the title when the URL is unchanged but the title changed", () => {
+    const before = createMockRepresentation({ url: "https://example.com/form", title: "Form" });
+    const after = createMockRepresentation({ url: "https://example.com/form", title: "Thanks" });
+
+    const diff = buildNavigationDiff(before, after, 3, 4);
+
+    expect(diff.changes).toEqual([
+      { type: "changed", property: "title", from: "Form", to: "Thanks" },
+    ]);
+  });
+
   it("returns a single url change entry when the title is unchanged", () => {
     const before = createMockRepresentation({ url: "https://example.com/a", title: "Page A" });
     const after = createMockRepresentation({ url: "https://example.com/b", title: "Page A" });

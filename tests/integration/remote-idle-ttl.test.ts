@@ -15,10 +15,11 @@
  * (`callToolRaw` + `readJsonRpc`, or `postMcp`). Touch is recorded at request
  * START, so injected TTLs are chosen with margin over a single navigate.
  *
- * Fixtures are navigated via `file://` URLs (as lifecycle.test.ts and
- * http-transport.test.ts do): HTTP mode arms the outbound SSRF guard, which
- * denies loopback by default, so a local static fixture server would be blocked
- * — `file://` is the guard-neutral path a real navigation smoke test uses.
+ * Fixtures come from the harness's local static server: HTTP mode only opens
+ * network URLs. HTTP mode also arms the outbound SSRF guard, which denies
+ * loopback by default and stays armed on the browser relaunched after a sweep,
+ * so the launched-browser cases carve loopback out with
+ * `navigationGuardAllowlist`, as an operator would carve out an intranet range.
  */
 import { describe, it, expect, afterEach } from "vitest";
 import * as path from "node:path";
@@ -32,8 +33,16 @@ import {
 import { pollUntil } from "../helpers/poll.js";
 
 const FIXTURES = path.resolve(import.meta.dirname, "../fixtures/pages");
-const SIMPLE = `file://${path.join(FIXTURES, "simple.html")}`;
-const SPA = `file://${path.join(FIXTURES, "spa.html")}`;
+
+/** Harness options for a launched browser that may load the served fixtures. */
+function servedFixtureOptions(sessionIdleTtlMs: number) {
+  return { sessionIdleTtlMs, serveDirectory: FIXTURES, navigationGuardAllowlist: ["127.0.0.0/8"] };
+}
+
+/** Fixture URL on the harness's static server. */
+function fixtureUrl(harness: HttpHarness, fileName: string): string {
+  return `${harness.fixtureServer!.url}/${fileName}`;
+}
 
 /** Pull a navigate tool result's JSON payload off a raw JSON-RPC response. */
 async function readNavigatePayload(response: Response): Promise<Record<string, unknown>> {
@@ -57,13 +66,13 @@ describe("idle-TTL session sweep (D17, I7)", () => {
     // tool-call artifact of the aggressive test TTL, NOT the teardown/recovery
     // race D18 fixes structurally (production runs 30 min). First idle-out just
     // waits ~4000 ms.
-    harness = await setupHttpHarness({ sessionIdleTtlMs: 4000 });
+    harness = await setupHttpHarness(servedFixtureOptions(4000));
     // Drop the persistent client so its keepalive cannot touch the reaper.
     await harness.client.close();
 
     // Fixture A: establish a live session.
     const first = await readNavigatePayload(
-      await harness.callToolRaw("charlotte_navigate", { url: SIMPLE }),
+      await harness.callToolRaw("charlotte_navigate", { url: fixtureUrl(harness, "simple.html") }),
     );
     expect(first.title).toBe("Simple Test Page");
     expect(harness.browserManager.isConnected()).toBe(true);
@@ -79,7 +88,7 @@ describe("idle-TTL session sweep (D17, I7)", () => {
     // Fixture B: the next call relaunches a fresh session; it must see B's data,
     // not stale A data, and the browser must be connected again.
     const second = await readNavigatePayload(
-      await harness.callToolRaw("charlotte_navigate", { url: SPA }),
+      await harness.callToolRaw("charlotte_navigate", { url: fixtureUrl(harness, "spa.html") }),
     );
     expect(second.title).toBe("SPA Test Page");
     expect(harness.browserManager.isConnected()).toBe(true);
@@ -113,11 +122,11 @@ describe("idle-TTL session sweep (D17, I7)", () => {
   it("a call landing inside a forced teardown window gets a fresh session or a clean error, never a blank page", async () => {
     // Reaper inert (TTL 0) — we force the teardown window by hand, not via the
     // timer, so the recovery call reliably lands mid-teardown.
-    harness = await setupHttpHarness({ sessionIdleTtlMs: 0 });
+    harness = await setupHttpHarness(servedFixtureOptions(0));
     await harness.client.close();
 
     const first = await readNavigatePayload(
-      await harness.callToolRaw("charlotte_navigate", { url: SIMPLE }),
+      await harness.callToolRaw("charlotte_navigate", { url: fixtureUrl(harness, "simple.html") }),
     );
     expect(first.title).toBe("Simple Test Page");
     expect(harness.browserManager.isConnected()).toBe(true);
@@ -126,7 +135,9 @@ describe("idle-TTL session sweep (D17, I7)", () => {
     // call so they overlap. close() sets this.closing synchronously, so the
     // navigate reliably lands inside the teardown window (D18).
     const closeP = harness.ctx.browserManager.close();
-    const response = await harness.callToolRaw("charlotte_navigate", { url: SPA });
+    const response = await harness.callToolRaw("charlotte_navigate", {
+      url: fixtureUrl(harness, "spa.html"),
+    });
     await closeP;
 
     // I7: fresh session OR a clean recoverable error — NEVER a blank page.

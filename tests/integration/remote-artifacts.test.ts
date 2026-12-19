@@ -111,6 +111,66 @@ describe("Remote artifact delivery (D6/D19, I8)", () => {
     });
   });
 
+  describe("I8 — server filesystem tools are refused over HTTP", () => {
+    let harness: HttpHarness;
+
+    beforeAll(async () => {
+      harness = await setupHttpHarness();
+      await harness.callTool("charlotte_navigate", { url: SIMPLE_URL });
+    });
+
+    afterAll(async () => {
+      await harness?.teardown();
+    });
+
+    it.each([
+      ["charlotte_observe", { output_file: "observe.json" }],
+      ["charlotte_find", { output_file: "find.json" }],
+      ["charlotte_screenshot", { output_file: "shot.png" }],
+    ] as const)("%s(output_file) is refused with no server path", async (toolName, toolArgs) => {
+      const result = await harness.callTool(toolName, { ...toolArgs });
+      expect(result.isError).toBe(true);
+      const payload = textJson<ErrorPayload>(result);
+      expect(payload.error.code).toBe("INVALID_ARGUMENT");
+      expect(payload.error.message).toMatch(/remote \(HTTP\) mode/);
+      expect(textBlock(result)?.text).not.toContain(process.cwd());
+    });
+
+    it("charlotte_configure omits screenshot_dir and output_dir", async () => {
+      const result = await harness.callTool("charlotte_configure", { snapshot_depth: 50 });
+      expect(result.isError).toBeFalsy();
+      const payload = textJson<{ config: Record<string, unknown> }>(result);
+      expect(payload.config).not.toHaveProperty("screenshot_dir");
+      expect(payload.config).not.toHaveProperty("output_dir");
+      expect(payload.config.snapshot_depth).toBe(50);
+    });
+
+    it.each(["screenshot_dir", "output_dir"])(
+      "charlotte_configure refuses to change %s",
+      async (optionName) => {
+        const result = await harness.callTool("charlotte_configure", {
+          [optionName]: "artifacts",
+        });
+        expect(result.isError).toBe(true);
+        const payload = textJson<ErrorPayload>(result);
+        expect(payload.error.code).toBe("INVALID_ARGUMENT");
+        expect(payload.error.message).toMatch(/remote \(HTTP\) mode/);
+        expect(textBlock(result)?.text).not.toContain(process.cwd());
+      },
+    );
+
+    it("charlotte_upload is refused before reading any server file", async () => {
+      const result = await harness.callTool("charlotte_upload", {
+        element_id: "inp-0000",
+        paths: [path.join(FIXTURES_DIR, "simple.html")],
+      });
+      expect(result.isError).toBe(true);
+      const payload = textJson<ErrorPayload>(result);
+      expect(payload.error.code).toBe("INVALID_ARGUMENT");
+      expect(payload.error.message).toMatch(/charlotte_upload is not available in remote/);
+    });
+  });
+
   describe("stdio parity — local mode keeps paths (no regression)", () => {
     let harness: McpHarness;
 

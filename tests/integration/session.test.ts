@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import * as path from "node:path";
+import * as os from "node:os";
+import * as fsp from "node:fs/promises";
 import { setupMcpHarness, parseToolJson, type McpHarness } from "../helpers/mcp-harness.js";
 
 const FIXTURES_DIR = path.resolve(import.meta.dirname, "../fixtures/pages");
@@ -228,6 +230,52 @@ describe("session-group handlers", () => {
         );
       } finally {
         harness.deps.config.allowedWorkspaceRoot = previousRoot;
+      }
+    });
+
+    it("rejects screenshot_dir/output_dir through a symlink that leaves the workspace, creating nothing", async () => {
+      const workspaceRoot = await fsp.realpath(
+        await fsp.mkdtemp(path.join(os.tmpdir(), "charlotte-cfg-root-")),
+      );
+      const outsideDir = await fsp.realpath(
+        await fsp.mkdtemp(path.join(os.tmpdir(), "charlotte-cfg-outside-")),
+      );
+      await fsp.symlink(outsideDir, path.join(workspaceRoot, "escape-link"));
+      const previousRoot = harness.deps.config.allowedWorkspaceRoot;
+      const previousOutputDir = harness.deps.config.outputDir;
+      const previousSnapshotDepth = harness.deps.config.snapshotDepth;
+      harness.deps.config.allowedWorkspaceRoot = workspaceRoot;
+      try {
+        for (const optionName of ["screenshot_dir", "output_dir"] as const) {
+          const result = await harness.callTool("charlotte_configure", {
+            // A valid option alongside: it must NOT be applied when the dir is refused.
+            snapshot_depth: 77,
+            [optionName]: path.join(workspaceRoot, "escape-link", "nested"),
+          });
+          expect(result.isError).toBe(true);
+          const parsed = parseToolJson<{ error: { code: string; message: string } }>(result);
+          expect(parsed.error.code).toBe("INVALID_ARGUMENT");
+          expect(parsed.error.message).toContain("outside the allowed workspace root");
+        }
+        await expect(fsp.stat(path.join(outsideDir, "nested"))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+        expect(harness.deps.config.outputDir).toBe(previousOutputDir);
+        expect(harness.deps.config.snapshotDepth).toBe(previousSnapshotDepth);
+
+        // A real directory inside the workspace is still accepted and created.
+        const insideDir = path.join(workspaceRoot, "outputs");
+        const accepted = await harness.callTool("charlotte_configure", { output_dir: insideDir });
+        expect(accepted.isError).toBeFalsy();
+        expect(parseToolJson<{ config: { output_dir: string } }>(accepted).config.output_dir).toBe(
+          insideDir,
+        );
+        expect((await fsp.stat(insideDir)).isDirectory()).toBe(true);
+      } finally {
+        harness.deps.config.allowedWorkspaceRoot = previousRoot;
+        harness.deps.config.outputDir = previousOutputDir;
+        await fsp.rm(workspaceRoot, { recursive: true, force: true });
+        await fsp.rm(outsideDir, { recursive: true, force: true });
       }
     });
   });

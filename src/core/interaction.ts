@@ -737,7 +737,7 @@ const uploadTool = defineTool({
   },
   async handler(deps, { element_id, paths }) {
     try {
-      // CLO-725: in remote (HTTP) mode the paths name files on the SERVER, so an
+      // In remote (HTTP) mode the paths name files on the SERVER, so an
       // upload would hand server files (config, credentials) to whatever page is
       // open. Refuse before touching the browser or the filesystem.
       if (deps.config.remoteArtifacts.enabled) {

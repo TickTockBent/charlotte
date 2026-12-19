@@ -695,7 +695,7 @@ export function isPathWithin(candidatePath: string, boundaryDir: string): boolea
 /**
  * Resolve symlinks in the longest existing prefix of `absolutePath`, then
  * re-append the segments that do not exist yet. Touches nothing on disk, so it
- * is safe to call BEFORE any `mkdir` (CLO-725: check before act).
+ * is safe to call BEFORE any `mkdir` (check before act).
  *
  * Returns `null` when the path cannot be resolved safely: a component exists
  * (per `lstat`) yet `realpath` fails, which means a dangling symlink. Creating
@@ -749,7 +749,7 @@ export async function isRealPathWithin(targetPath: string, boundaryDir: string):
  * (or `allowedWorkspaceRoot`, then cwd, if outputDir is not set). Ensures the
  * parent directory exists.
  *
- * Remote (HTTP) mode refuses `output_file` outright (CLO-725, invariant I8):
+ * Remote (HTTP) mode refuses `output_file` outright (invariant I8):
  * the file would land on the server, not with the client, and the response
  * would carry an absolute server path.
  *

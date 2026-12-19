@@ -233,7 +233,7 @@ describe("session-group handlers", () => {
       }
     });
 
-    it("rejects screenshot_dir/output_dir through a symlink that leaves the workspace, creating nothing (CLO-725)", async () => {
+    it("rejects screenshot_dir/output_dir through a symlink that leaves the workspace, creating nothing", async () => {
       const workspaceRoot = await fsp.realpath(
         await fsp.mkdtemp(path.join(os.tmpdir(), "charlotte-cfg-root-")),
       );

@@ -47,15 +47,15 @@ Measured against Chromium's actual process tree: summed RSS (what a container me
 
 A screenshot or similar artifact up to 256 KB is returned inline in the tool response; above that cap, the tool call is refused with a steering message instead of returning a filesystem path — an HTTP client (unlike a local stdio client) has no way to read a path on your server's disk, so there is no "here's a file on the server, go read it" fallback in HTTP mode.
 
-## No server filesystem access over HTTP
+## Server file paths in tool parameters over HTTP
 
-Over HTTP, the tool paths that would read or write files on your server are refused with an `INVALID_ARGUMENT` error that names remote mode:
+Over HTTP, these tool parameters, which name files or directories on your server, are refused with an `INVALID_ARGUMENT` error that names remote mode:
 
 - `output_file` on `charlotte_observe`, `charlotte_find`, `charlotte_screenshot`, `charlotte_console` and `charlotte_requests`. The file would land on your server, where the client cannot read it.
 - `screenshot_dir` and `output_dir` on `charlotte_configure`. Set artifact directories in the server config instead. Its response also leaves both directories out.
 - `charlotte_upload`. Its paths name files on your server, so an upload would hand those files (your config, for example) to whatever page is open. It is in the `interact`, `develop` and `full` profiles, not in `browse`.
 
-No HTTP response carries an absolute server path. Over stdio these tools work as before: `output_file` and the configured directories must stay inside the workspace root, checked through symlinks before any directory is created, and `charlotte_upload` reads any file the Charlotte process can read.
+Over HTTP, these tools no longer return absolute server paths. Over stdio these tools work as before: `output_file` and the configured directories must stay inside the workspace root, checked through symlinks before any directory is created, and `charlotte_upload` reads any file the Charlotte process can read.
 
 ## Container sandbox posture
 

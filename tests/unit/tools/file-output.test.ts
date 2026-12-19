@@ -92,7 +92,7 @@ describe("file output helpers", () => {
       await expect(resolveOutputPath("output.json", config)).rejects.toThrow(/symbolic link/);
     });
 
-    describe("check before act (CLO-725)", () => {
+    describe("check before act", () => {
       let outsideDir: string;
 
       beforeEach(async () => {
@@ -161,7 +161,7 @@ describe("file output helpers", () => {
       });
     });
 
-    it("refuses output_file in remote (HTTP) mode without touching disk (CLO-725, I8)", async () => {
+    it("refuses output_file in remote (HTTP) mode without touching disk (I8)", async () => {
       config.remoteArtifacts.enabled = true;
       await expect(resolveOutputPath("sub/page.json", config)).rejects.toThrow(
         /not available in remote \(HTTP\) mode/,

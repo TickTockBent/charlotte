@@ -111,7 +111,7 @@ describe("Remote artifact delivery (D6/D19, I8)", () => {
     });
   });
 
-  describe("I8 / CLO-725 — server filesystem tools are refused over HTTP", () => {
+  describe("I8 — server filesystem tools are refused over HTTP", () => {
     let harness: HttpHarness;
 
     beforeAll(async () => {

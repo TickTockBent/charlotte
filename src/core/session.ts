@@ -215,7 +215,7 @@ const setHeadersTool = defineTool({
 });
 
 /**
- * Validate a directory passed to charlotte_configure (CLO-725).
+ * Validate a directory passed to charlotte_configure.
  *
  * - Remote (HTTP) mode refuses: the client cannot see the server's filesystem,
  *   and echoing or repointing server paths would break invariant I8.

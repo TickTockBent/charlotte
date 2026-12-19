@@ -8,14 +8,21 @@ import {
   applyNamedDevice,
   applyPlainViewport,
 } from "./device-emulation.js";
-import { defineTool, DEFAULT_SESSION_ID, type ToolDefinition } from "./types.js";
+import {
+  defineTool,
+  DEFAULT_SESSION_ID,
+  type SessionContext,
+  type ToolDefinition,
+} from "./types.js";
 import {
   ensureReady,
   renderActivePage,
   formatPageResponse,
   handleToolError,
   coercedBoolean,
+  isRealPathWithin,
 } from "./tool-helpers.js";
+import { CharlotteError, CharlotteErrorCode } from "../types/errors.js";
 
 const CookieSchema = z.object({
   name: z.string().describe("Cookie name"),
@@ -207,6 +214,43 @@ const setHeadersTool = defineTool({
   },
 });
 
+/**
+ * Validate a directory passed to charlotte_configure (CLO-725).
+ *
+ * - Remote (HTTP) mode refuses: the client cannot see the server's filesystem,
+ *   and echoing or repointing server paths would break invariant I8.
+ * - Otherwise the directory must lie within `allowedWorkspaceRoot` (cwd when
+ *   unset), checked through symlinks on the nearest existing ancestor before
+ *   anything is created. The agent is trusted within the workspace; this is a
+ *   boundary against repointing writes outside it.
+ *
+ * Returns the normalized absolute directory.
+ */
+async function validateConfigurableDirectory(
+  deps: SessionContext,
+  optionName: "screenshot_dir" | "output_dir",
+  requestedDir: string,
+): Promise<string> {
+  if (deps.config.remoteArtifacts.enabled) {
+    throw new CharlotteError(
+      CharlotteErrorCode.INVALID_ARGUMENT,
+      `${optionName} cannot be changed in remote (HTTP) mode: it names a directory on the server.`,
+      "Omit this option. The server operator sets artifact directories in the server config.",
+    );
+  }
+  const workspaceRoot = path.resolve(deps.config.allowedWorkspaceRoot ?? process.cwd());
+  const resolvedDir = path.resolve(requestedDir);
+  if (!(await isRealPathWithin(resolvedDir, workspaceRoot))) {
+    throw new CharlotteError(
+      CharlotteErrorCode.INVALID_ARGUMENT,
+      `${optionName} '${requestedDir}' resolves outside the allowed workspace root '${workspaceRoot}'.`,
+      "Use a path within the workspace (symlinks pointing outside it are not followed), " +
+        "or start Charlotte from a different working directory.",
+    );
+  }
+  return resolvedDir;
+}
+
 // ─── charlotte_configure ───
 const configureTool = defineTool({
   name: "charlotte_configure",
@@ -265,6 +309,17 @@ const configureTool = defineTool({
     try {
       logger.info("Configuring Charlotte", { snapshot_depth, auto_snapshot, screenshot_dir });
 
+      // Validate both directories before applying ANY setting, so a rejected
+      // directory does not leave the other options half-applied.
+      const validatedScreenshotDir =
+        screenshot_dir !== undefined
+          ? await validateConfigurableDirectory(deps, "screenshot_dir", screenshot_dir)
+          : undefined;
+      const validatedOutputDir =
+        output_dir !== undefined
+          ? await validateConfigurableDirectory(deps, "output_dir", output_dir)
+          : undefined;
+
       if (snapshot_depth !== undefined) {
         deps.snapshotStore.setDepth(snapshot_depth);
         deps.config.snapshotDepth = Math.max(5, Math.min(500, snapshot_depth));
@@ -274,50 +329,18 @@ const configureTool = defineTool({
         deps.config.autoSnapshot = auto_snapshot as AutoSnapshotMode;
       }
 
-      if (screenshot_dir !== undefined) {
-        // Validate against allowedWorkspaceRoot so that an agent cannot use charlotte_configure
-        // to silently repoint the screenshot directory outside the workspace. resolveOutputPath
-        // enforces containment at write time, but validating here catches the misconfiguration
-        // early and provides a clear error message. The agent is trusted to manage files within
-        // the workspace; this boundary is a bug-catcher, not a hard security sandbox.
-        const resolvedScreenshotDir = path.resolve(screenshot_dir);
-        const workspaceRoot =
-          deps.config.allowedWorkspaceRoot ??
-          (deps.config.outputDir ? path.resolve(deps.config.outputDir) : process.cwd());
-        if (
-          !resolvedScreenshotDir.startsWith(workspaceRoot + path.sep) &&
-          resolvedScreenshotDir !== workspaceRoot
-        ) {
-          throw new Error(
-            `screenshot_dir '${screenshot_dir}' resolves outside the allowed workspace root '${workspaceRoot}'. ` +
-              `Use a path within the workspace or update allowedWorkspaceRoot.`,
-          );
-        }
-        deps.config.screenshotDir = resolvedScreenshotDir;
-        await deps.artifactStore.setScreenshotDir(resolvedScreenshotDir);
+      if (validatedScreenshotDir !== undefined) {
+        deps.config.screenshotDir = validatedScreenshotDir;
+        await deps.artifactStore.setScreenshotDir(validatedScreenshotDir);
       }
 
       if (dialog_auto_dismiss !== undefined) {
         deps.config.dialogAutoDismiss = dialog_auto_dismiss as DialogAutoDismiss;
       }
 
-      if (output_dir !== undefined) {
-        const resolvedOutputDir = path.resolve(output_dir);
-        // Validate against allowedWorkspaceRoot (same rationale as screenshot_dir above).
-        const workspaceRoot =
-          deps.config.allowedWorkspaceRoot ??
-          (deps.config.screenshotDir ? path.resolve(deps.config.screenshotDir) : process.cwd());
-        if (
-          !resolvedOutputDir.startsWith(workspaceRoot + path.sep) &&
-          resolvedOutputDir !== workspaceRoot
-        ) {
-          throw new Error(
-            `output_dir '${output_dir}' resolves outside the allowed workspace root '${workspaceRoot}'. ` +
-              `Use a path within the workspace or update allowedWorkspaceRoot.`,
-          );
-        }
-        deps.config.outputDir = resolvedOutputDir;
-        await fs.mkdir(resolvedOutputDir, { recursive: true });
+      if (validatedOutputDir !== undefined) {
+        deps.config.outputDir = validatedOutputDir;
+        await fs.mkdir(validatedOutputDir, { recursive: true });
       }
 
       if (include_iframes !== undefined) {
@@ -338,9 +361,14 @@ const configureTool = defineTool({
               config: {
                 snapshot_depth: deps.config.snapshotDepth,
                 auto_snapshot: deps.config.autoSnapshot,
-                screenshot_dir: deps.artifactStore.screenshotDir,
+                // I8: no server filesystem paths over HTTP.
+                ...(deps.config.remoteArtifacts.enabled
+                  ? {}
+                  : { screenshot_dir: deps.artifactStore.screenshotDir }),
                 dialog_auto_dismiss: deps.config.dialogAutoDismiss,
-                output_dir: deps.config.outputDir ?? null,
+                ...(deps.config.remoteArtifacts.enabled
+                  ? {}
+                  : { output_dir: deps.config.outputDir ?? null }),
                 include_iframes: deps.config.includeIframes,
                 iframe_depth: deps.config.iframeDepth,
               },

@@ -730,13 +730,25 @@ const keyTool = defineTool({
 const uploadTool = defineTool({
   name: "charlotte_upload",
   description:
-    "Set files on a file input element. Validates that files exist and that the target is a file input. Returns full page representation after upload.",
+    "Set files on a file input element. Validates that files exist and that the target is a file input. Returns full page representation after upload. Not available in remote (HTTP) mode.",
   inputSchema: {
     element_id: z.string().describe("Target file input element ID"),
     paths: z.array(z.string()).min(1).describe("Absolute file paths to upload"),
   },
   async handler(deps, { element_id, paths }) {
     try {
+      // CLO-725: in remote (HTTP) mode the paths name files on the SERVER, so an
+      // upload would hand server files (config, credentials) to whatever page is
+      // open. Refuse before touching the browser or the filesystem.
+      if (deps.config.remoteArtifacts.enabled) {
+        throw new CharlotteError(
+          CharlotteErrorCode.INVALID_ARGUMENT,
+          "charlotte_upload is not available in remote (HTTP) mode: the paths would be read " +
+            "from the server's filesystem, not the client's.",
+          "Run Charlotte locally over stdio to upload files from your machine.",
+        );
+      }
+
       await ensureReady(deps);
       const resolved = await resolveElement(deps, element_id);
       const session = await getSessionForElement(deps, resolved);

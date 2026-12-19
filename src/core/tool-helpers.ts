@@ -677,49 +677,137 @@ export function handleToolError(error: unknown): {
 }
 
 /**
+ * True when `candidatePath` is `boundaryDir` itself or lies beneath it.
+ * Purely lexical: both paths are normalized with `path.resolve` first, so
+ * trailing separators and `.`/`..` segments cannot fool the comparison, and a
+ * boundary of `/` works (naive `boundary + path.sep` would yield `//`).
+ */
+export function isPathWithin(candidatePath: string, boundaryDir: string): boolean {
+  const relativePath = path.relative(path.resolve(boundaryDir), path.resolve(candidatePath));
+  return (
+    relativePath === "" ||
+    (relativePath !== ".." &&
+      !relativePath.startsWith(".." + path.sep) &&
+      !path.isAbsolute(relativePath))
+  );
+}
+
+/**
+ * Resolve symlinks in the longest existing prefix of `absolutePath`, then
+ * re-append the segments that do not exist yet. Touches nothing on disk, so it
+ * is safe to call BEFORE any `mkdir` (CLO-725: check before act).
+ *
+ * Returns `null` when the path cannot be resolved safely: a component exists
+ * (per `lstat`) yet `realpath` fails, which means a dangling symlink. Creating
+ * directories "through" such a link would follow it to wherever it points, so
+ * callers must treat `null` as outside any boundary.
+ */
+export async function realpathOfNearestExistingAncestor(
+  absolutePath: string,
+): Promise<string | null> {
+  let existingPrefix = path.resolve(absolutePath);
+  const missingSegments: string[] = [];
+  for (;;) {
+    try {
+      const realPrefix = await fs.realpath(existingPrefix);
+      return path.join(realPrefix, ...missingSegments.reverse());
+    } catch (error) {
+      const errorCode = (error as NodeJS.ErrnoException).code;
+      if (errorCode !== "ENOENT" && errorCode !== "ENOTDIR") throw error;
+      // The entry itself may exist as a dangling symlink: realpath fails with
+      // ENOENT but lstat succeeds. Refuse rather than build a path through it.
+      const entryExists = await fs.lstat(existingPrefix).then(
+        () => true,
+        () => false,
+      );
+      if (entryExists) return null;
+      const parentPath = path.dirname(existingPrefix);
+      if (parentPath === existingPrefix) return null;
+      missingSegments.push(path.basename(existingPrefix));
+      existingPrefix = parentPath;
+    }
+  }
+}
+
+/**
+ * Symlink-safe containment check that does not create anything: `targetPath`
+ * (which may not exist yet) must resolve, through every existing symlink, to a
+ * location within the real location of `boundaryDir`. The lexical check runs
+ * too, so `..` escapes are refused even when the filesystem would agree.
+ */
+export async function isRealPathWithin(targetPath: string, boundaryDir: string): Promise<boolean> {
+  if (!isPathWithin(targetPath, boundaryDir)) return false;
+  const realBoundary = await realpathOfNearestExistingAncestor(boundaryDir);
+  const realTarget = await realpathOfNearestExistingAncestor(targetPath);
+  if (realBoundary === null || realTarget === null) return false;
+  return isPathWithin(realTarget, realBoundary);
+}
+
+/**
  * Resolve an output file path from the `output_file` parameter.
  * If the path is relative, it is resolved against `config.outputDir`
- * (or cwd if outputDir is not set). Ensures the parent directory exists.
+ * (or `allowedWorkspaceRoot`, then cwd, if outputDir is not set). Ensures the
+ * parent directory exists.
+ *
+ * Remote (HTTP) mode refuses `output_file` outright (CLO-725, invariant I8):
+ * the file would land on the server, not with the client, and the response
+ * would carry an absolute server path.
  *
  * Security: the resolved path must fall within `outputDir` (or
- * `allowedWorkspaceRoot` when outputDir is unset). Symlinks are
- * resolved after mkdir to catch traversal via symlinked parents.
+ * `allowedWorkspaceRoot` when outputDir is unset). Containment is verified
+ * through symlinks on the nearest existing ancestor BEFORE any directory is
+ * created, so a symlinked parent inside the boundary cannot make `mkdir`
+ * create directories outside it. The check is repeated after `mkdir` to
+ * narrow the race window.
  */
 export async function resolveOutputPath(
   outputFile: string,
   config: CharlotteConfig,
 ): Promise<string> {
-  const baseDir = config.outputDir ?? config.allowedWorkspaceRoot ?? process.cwd();
-  const resolved = path.isAbsolute(outputFile) ? outputFile : path.resolve(baseDir, outputFile);
-
-  // Normalize the path (resolve . and .. segments) without touching the filesystem.
-  // This catches obvious traversal attempts before any side effects (mkdir).
-  const normalized = path.resolve(resolved);
-  if (!normalized.startsWith(baseDir + path.sep) && normalized !== baseDir) {
+  if (config.remoteArtifacts.enabled) {
     throw new CharlotteError(
+      CharlotteErrorCode.INVALID_ARGUMENT,
+      "output_file is not available in remote (HTTP) mode: it would write to the server's " +
+        "filesystem, which the client cannot read.",
+      "Omit output_file. Keep responses small with a narrower detail level, a selector, or " +
+        "charlotte_find; for screenshots use save: true and fetch with charlotte_screenshot_get.",
+    );
+  }
+
+  const baseDir = path.resolve(config.outputDir ?? config.allowedWorkspaceRoot ?? process.cwd());
+  const resolved = path.resolve(baseDir, outputFile);
+
+  const outsideBoundaryError = () =>
+    new CharlotteError(
       CharlotteErrorCode.INVALID_ARGUMENT,
       `Output path '${outputFile}' resolves outside the allowed directory '${baseDir}'.`,
       "Use a relative path or configure output_dir to an appropriate directory.",
     );
+
+  // Lexical check on the full path, then a symlink-aware check on the parent
+  // directory (what mkdir will create), both before any side effect. The leaf
+  // itself is checked with lstat below so a planted leaf symlink gets its own
+  // clearer error.
+  if (
+    !isPathWithin(resolved, baseDir) ||
+    !(await isRealPathWithin(path.dirname(resolved), baseDir))
+  ) {
+    throw outsideBoundaryError();
   }
 
   // Ensure baseDir exists (may not have been created yet when set via --output-dir)
   await fs.mkdir(baseDir, { recursive: true });
 
-  // Ensure parent directory exists (safe — we validated it's within baseDir)
+  // Ensure parent directory exists (validated above, through symlinks).
   await fs.mkdir(path.dirname(resolved), { recursive: true });
 
-  // Resolve symlinks to get the real path and catch symlink-based traversal
+  // Re-verify after mkdir: catches a symlink swapped in between check and act.
   const realParent = await fs.realpath(path.dirname(resolved));
   const realResolved = path.join(realParent, path.basename(resolved));
   const realBase = await fs.realpath(baseDir);
 
-  if (!realResolved.startsWith(realBase + path.sep) && realResolved !== realBase) {
-    throw new CharlotteError(
-      CharlotteErrorCode.INVALID_ARGUMENT,
-      `Output path '${outputFile}' resolves outside the allowed directory '${baseDir}'.`,
-      "Use a relative path or configure output_dir to an appropriate directory.",
-    );
+  if (!isPathWithin(realResolved, realBase)) {
+    throw outsideBoundaryError();
   }
 
   // Leaf-symlink check: if the output file already exists as a symlink, refuse to follow it.

@@ -18,6 +18,12 @@ This is the security model for Charlotte Remote (HTTP mode) — the trust bounda
 
 Every navigation Charlotte's browser makes is checked against a deny-by-default list of private address ranges — loopback, RFC1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), link-local (`169.254.0.0/16`, including the `169.254.169.254` cloud metadata address), CGNAT/Tailscale (`100.64.0.0/10`), and their IPv6 equivalents. This is checked against the **resolved** IP at request time (not just the URL string), so it isn't fooled by a hostname that resolves to a private address or a redirect chain that ends up there. `http.allowPrivateNetworks` (see [Configuration](https://charlotte.mintlify.site/configuration)) is the only way to punch a hole in this — leave it `[]` unless you have a specific reason your Charlotte needs to reach something on your own network.
 
+## Only network URLs over HTTP
+
+The SSRF guard classifies network hosts, so it never sees URLs that don't go over the network. Over HTTP, `charlotte_navigate` and `charlotte_tab_open` therefore accept only `http:` and `https:` URLs, `data:` URLs and `about:blank`. Any other URL is refused with `INVALID_ARGUMENT` before the browser is touched. That includes `file:` (files on your server), `chrome:` pages such as `chrome://version` (which show the browser's command line and profile path), `view-source:` and other `about:` pages. `charlotte_dev_serve`, which serves a directory on your server, is refused too; it is only in the `develop` and `full` profiles.
+
+Pages can't get around this on their own: Chromium refuses links, scripts, form submits, iframes, meta refreshes and redirects from web pages (and from `data:` and `about:blank` pages) that point at `file:` or `chrome:` URLs, and Charlotte's tests check each of these routes over HTTP. Over stdio, Charlotte opens any URL and `charlotte_dev_serve` works as before.
+
 ## Inbound Host-header guard
 
 Requests whose `Host` header doesn't match an expected hostname are refused with `403` before touching the session or browser — this defends against a malicious page in someone else's browser "DNS-rebinding" its own domain to your loopback address and POSTing straight to Charlotte's listener. The allowlist is derived automatically from `localhost`/`127.0.0.1`/`[::1]`, your configured `host`, and your `publicOrigin` hostname; `http.allowedHosts` extends it if a proxy sits in between and presents some other hostname.

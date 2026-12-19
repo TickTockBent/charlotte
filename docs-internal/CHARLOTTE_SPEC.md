@@ -381,6 +381,8 @@ Load a URL in the active page.
 
 **Returns:** PageRepresentation after navigation.
 
+**HTTP mode:** only `http:`, `https:` and `data:` URLs and `about:blank` are accepted. Any other scheme (`file:`, `chrome:`, `view-source:`, `javascript:`, other `about:` pages, …) is refused with `INVALID_ARGUMENT` before the browser is touched; the message names the scheme only. `charlotte_tab_open` applies the same rule. Over stdio any URL is accepted.
+
 #### `charlotte_back`
 
 Navigate back in browser history. No parameters.
@@ -685,7 +687,7 @@ List all open browser tabs. No parameters.
 |-----------|------|----------|---------|-------------|
 | `url` | `string` | No | — | URL to navigate to; blank page if omitted |
 
-The new tab becomes the active tab.
+The new tab becomes the active tab. In HTTP mode `url` follows the `charlotte_navigate` scheme rule, and a refused URL opens no tab.
 
 #### `charlotte_tab_switch`
 
@@ -780,6 +782,8 @@ See [Configuration](#configuration) for details.
 #### `charlotte_dev_serve`
 
 Serve a local directory as a static website with optional file watching and auto-reload.
+
+Not available in HTTP mode: `path` names a directory on the server, so the call is refused with `INVALID_ARGUMENT` before the filesystem is touched.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|

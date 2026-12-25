@@ -14,6 +14,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { setupMcpHarness, parseToolJson, type McpHarness } from "../helpers/mcp-harness.js";
+import { renderActivePage } from "../../src/core/tool-helpers.js";
 import type {
   InteractiveElement,
   PageRepresentation,
@@ -21,6 +22,7 @@ import type {
 
 const FIXTURES_DIR = path.resolve(import.meta.dirname, "../fixtures/pages");
 const SIZE_FIXTURE = `file://${path.join(FIXTURES_DIR, "size-caps.html")}`;
+const INTERACTION_FIXTURE = `file://${path.join(FIXTURES_DIR, "interaction.html")}`;
 
 describe("Wave 3 size API (#188, #72, #204)", () => {
   describe("renderer output caps (#188)", () => {
@@ -92,6 +94,90 @@ describe("Wave 3 size API (#188, #72, #204)", () => {
       expect(payload.response_truncated.suggestion).toContain("output_file");
       expect(payload.interactive).toBeUndefined();
       expect(typeof payload.interactive_count).toBe("number");
+    });
+  });
+
+  // charlotte_submit, charlotte_fill_form, charlotte_dev_inject and
+  // charlotte_wait_for used to call formatPageResponse without the configured
+  // ceiling, so they fell back to a hardcoded 1 MB whatever the operator set,
+  // and wait_for's timeout error embedded the page with no cap at all.
+  describe("configured byte ceiling on every page-returning tool", () => {
+    let harness: McpHarness;
+
+    beforeAll(async () => {
+      harness = await setupMcpHarness({
+        profile: "full",
+        configOverrides: (config) => {
+          config.limits.maxResponseBytes = 200;
+        },
+      });
+      await harness.callTool("charlotte_navigate", { url: INTERACTION_FIXTURE });
+    });
+
+    afterAll(async () => {
+      await harness.teardown();
+    });
+
+    function expectDegradedPage(pagePayload: Record<string, any>): void {
+      expect(pagePayload.response_truncated).toBeDefined();
+      expect(pagePayload.response_truncated.reason).toContain("200 bytes");
+      expect(pagePayload.interactive).toBeUndefined();
+      expect(typeof pagePayload.interactive_count).toBe("number");
+    }
+
+    it("charlotte_fill_form honors limits.maxResponseBytes", async () => {
+      // Tool responses are degraded at this ceiling, so read IDs straight from
+      // the renderer.
+      const representation = await renderActivePage(harness.deps, { detail: "summary" });
+      const textInput = representation.interactive.find((element) => element.type === "text_input");
+      expect(textInput).toBeDefined();
+
+      const result = await harness.callTool("charlotte_fill_form", {
+        fields: [{ element_id: textInput!.id, value: "capped" }],
+      });
+
+      expect(result.isError).toBeFalsy();
+      expectDegradedPage(parseToolJson<Record<string, any>>(result));
+    });
+
+    it("charlotte_submit honors limits.maxResponseBytes", async () => {
+      const representation = await renderActivePage(harness.deps, { detail: "summary" });
+      expect(representation.forms.length).toBeGreaterThan(0);
+
+      const result = await harness.callTool("charlotte_submit", {
+        form_id: representation.forms[0].id,
+      });
+
+      expect(result.isError).toBeFalsy();
+      expectDegradedPage(parseToolJson<Record<string, any>>(result));
+    });
+
+    it("charlotte_dev_inject honors limits.maxResponseBytes", async () => {
+      const result = await harness.callTool("charlotte_dev_inject", {
+        css: "body { outline: 1px solid red; }",
+      });
+
+      expect(result.isError).toBeFalsy();
+      expectDegradedPage(parseToolJson<Record<string, any>>(result));
+    });
+
+    it("charlotte_wait_for honors limits.maxResponseBytes when the condition is met", async () => {
+      const result = await harness.callTool("charlotte_wait_for", { selector: "body" });
+
+      expect(result.isError).toBeFalsy();
+      expectDegradedPage(parseToolJson<Record<string, any>>(result));
+    });
+
+    it("charlotte_wait_for caps the page embedded in its timeout error", async () => {
+      const result = await harness.callTool("charlotte_wait_for", {
+        selector: "#element-that-never-appears",
+        timeout: 300,
+      });
+
+      expect(result.isError).toBe(true);
+      const payload = parseToolJson<Record<string, any>>(result);
+      expect(payload.error.code).toBe("TIMEOUT");
+      expectDegradedPage(payload.page);
     });
   });
 

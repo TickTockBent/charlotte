@@ -26,6 +26,7 @@ This is Charlotte's canonical changelog — every release from v0.1.0 through th
 
 ### Internal
 
+- Test setup and teardown hooks get 30 seconds, the same as tests, up from Vitest's 10-second default. Hooks launch Chromium and navigate, and on a busy runner one occasionally ran past 10 seconds and failed an unrelated pull request with `Hook timed out in 10000ms` (seen in `monitoring.test.ts` on the Node 24 job; it passed on retry).
 - CI now also tests on Node 26, the current LTS, so the test matrix is Node 22, 24 and 26. On Node 25 and later, Puppeteer 25 returns binary screenshots as a plain `Uint8Array` instead of a `Buffer`. Charlotte asks Puppeteer for base64 strings, so it is not affected, and the full suite passes on Node 26. ([#319](https://github.com/TickTockBent/charlotte/issues/319))
 
 ## [0.9.0] - 2026-12-02

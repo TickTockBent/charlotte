@@ -220,7 +220,7 @@ export class ContentExtractor {
       const truncatedText =
         joined.slice(0, maxChars) +
         `\n\n[...full_content truncated at ${maxChars} characters. ` +
-        `Use a narrower selector or output_file to retrieve the complete text.]`;
+        `Use output_file to retrieve the complete text.]`;
       return { text: truncatedText, totalChars: joined.length, truncated: true };
     }
 

@@ -47,8 +47,6 @@ interface FrameTree {
 
 export interface RenderOptions {
   detail: DetailLevel;
-  selector?: string;
-  includeStyles?: boolean;
 }
 
 export class RendererPipeline {
@@ -600,14 +598,12 @@ export class RendererPipeline {
     const suggestions: string[] = [];
     if (interactive) {
       suggestions.push(
-        "Use charlotte_find to query a narrower set of interactive elements, " +
-          "or scope observation with a selector.",
+        "Use charlotte_find (text, type, role, or a CSS selector) to query " +
+          "a narrower set of elements.",
       );
     }
     if (fullContent) {
-      suggestions.push(
-        "Use a narrower selector or observe with output_file to retrieve the full text.",
-      );
+      suggestions.push("Observe with output_file to retrieve the full text.");
     }
 
     return {

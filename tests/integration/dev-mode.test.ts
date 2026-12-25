@@ -29,6 +29,7 @@ describe("Dev mode integration", () => {
   let devModeState: DevModeState;
   let deps: ToolDependencies;
   let AUDIT_TARGET_FIXTURE: string;
+  let AUDIT_CONTRAST_FIXTURE: string;
   let artifactDirectory: string;
 
   beforeAll(async () => {
@@ -50,6 +51,7 @@ describe("Dev mode integration", () => {
     FIXTURES_DIR = TEMP_FIXTURES_DIR;
     // Update AUDIT_TARGET_FIXTURE to use the temp directory
     AUDIT_TARGET_FIXTURE = `file://${path.resolve(FIXTURES_DIR, "audit-target.html")}`;
+    AUDIT_CONTRAST_FIXTURE = `file://${path.resolve(FIXTURES_DIR, "audit-contrast.html")}`;
 
     artifactDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "charlotte-devmode-test-"));
     const artifactStore = new ArtifactStore(artifactDirectory);
@@ -302,6 +304,73 @@ describe("Dev mode integration", () => {
       } finally {
         await session.detach();
       }
+    });
+
+    describe("contrast audit background resolution", () => {
+      async function auditContrastFixture() {
+        const page = pageManager.getActivePage();
+        await page.goto(AUDIT_CONTRAST_FIXTURE, { waitUntil: "load" });
+        const session = await page.createCDPSession();
+        try {
+          return await auditor.audit(page, session, ["contrast"]);
+        } finally {
+          await session.detach();
+        }
+      }
+
+      it("completes on a page that contains SVG text", async () => {
+        // parentElement.className.split() threw on the <text> element (its
+        // className is an SVGAnimatedString). The auditor reports a failed
+        // category as a single "Audit check failed" finding, so the crash
+        // replaced every real contrast finding with that one.
+        const result = await auditContrastFixture();
+
+        expect(result.categories_checked).toEqual(["contrast"]);
+        expect(
+          result.findings.filter((finding) => finding.message.includes("Audit check failed")),
+        ).toEqual([]);
+        expect(result.findings.some((finding) => finding.element?.startsWith("text"))).toBe(false);
+      });
+
+      it("checks text whose background comes from an ancestor", async () => {
+        // Elements with a transparent background of their own used to be
+        // skipped, which is most paragraphs, spans and headings.
+        const result = await auditContrastFixture();
+        const reportedElements = result.findings.map((finding) => finding.element);
+
+        expect(reportedElements).toContain("p#inherited-low");
+        expect(reportedElements).toContain("p#dark-on-dark");
+        expect(reportedElements).not.toContain("p#light-on-dark");
+        expect(reportedElements).not.toContain("h1#page-title");
+      });
+
+      it("composites a translucent background over what is behind it", async () => {
+        const result = await auditContrastFixture();
+        const translucentFinding = result.findings.find(
+          (finding) => finding.element === "span#on-translucent",
+        );
+
+        expect(translucentFinding).toBeDefined();
+        // rgba(0, 0, 0, 0.5) over white is rgb(128, 128, 128).
+        expect(translucentFinding!.recommendation).toContain("background (rgb(128, 128, 128))");
+      });
+
+      it("does not report text it cannot judge", async () => {
+        const result = await auditContrastFixture();
+        const reportedElements = result.findings.map((finding) => finding.element);
+
+        // Over a gradient, not rendered, and <script> text inside <body>.
+        expect(reportedElements).not.toContain("p#on-gradient");
+        expect(reportedElements).not.toContain("p#hidden-low");
+        expect(reportedElements.some((element) => element?.startsWith("script"))).toBe(false);
+      });
+
+      it("builds the selector from the class attribute", async () => {
+        const result = await auditContrastFixture();
+        const reportedElements = result.findings.map((finding) => finding.element);
+
+        expect(reportedElements).toContain("p#spaced-classes.first.second");
+      });
     });
 
     it("runs all categories by default", async () => {

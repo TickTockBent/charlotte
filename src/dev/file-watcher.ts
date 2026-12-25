@@ -57,8 +57,17 @@ export class FileWatcher {
 
     // Wait for the watcher to be ready before resolving
     await new Promise<void>((resolve, reject) => {
-      this.watcher!.on("ready", resolve);
-      this.watcher!.on("error", reject);
+      const watcher = this.watcher!;
+      const handleReady = () => {
+        watcher.off("error", handleStartupError);
+        resolve();
+      };
+      const handleStartupError = (error: unknown) => {
+        watcher.off("ready", handleReady);
+        reject(error);
+      };
+      watcher.once("ready", handleReady);
+      watcher.once("error", handleStartupError);
     });
 
     // Attach a persistent error handler so that post-ready chokidar errors (e.g. inotify

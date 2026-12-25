@@ -91,5 +91,104 @@ describe("DevModeState", () => {
         expect(reload).toHaveBeenCalledTimes(2);
       });
     });
+
+    it("never runs two reloads at once when saves keep arriving", async () => {
+      const devModeState = new DevModeState(createDefaultConfig());
+
+      // Every reload blocks until the test releases it, so the test controls
+      // exactly which reload is in flight when each file change arrives.
+      const pendingReloads: Array<ReturnType<typeof deferred<void>>> = [];
+      let reloadsInFlight = 0;
+      let maximumReloadsInFlight = 0;
+      const reload = vi.fn(() => {
+        const pendingReload = deferred<void>();
+        pendingReloads.push(pendingReload);
+        reloadsInFlight += 1;
+        maximumReloadsInFlight = Math.max(maximumReloadsInFlight, reloadsInFlight);
+        return pendingReload.promise.then(() => {
+          reloadsInFlight -= 1;
+        });
+      });
+      const mockPageManager = {
+        hasPages: () => true,
+        getActivePage: () => ({ reload }) as unknown,
+      } as unknown as PageManager;
+      const handleFilesChanged = (
+        devModeState as unknown as {
+          handleFilesChanged: (changed: string[], pm: PageManager) => void;
+        }
+      ).handleFilesChanged.bind(devModeState);
+
+      // Save 1 starts reload #1. Save 2 arrives during it and asks for a
+      // trailing reload.
+      handleFilesChanged(["a.html"], mockPageManager);
+      handleFilesChanged(["b.html"], mockPageManager);
+      expect(reload).toHaveBeenCalledTimes(1);
+
+      // Reload #1 finishes; the trailing reload #2 starts and stays in flight.
+      pendingReloads[0].resolve();
+      await vi.waitFor(() => {
+        expect(reload).toHaveBeenCalledTimes(2);
+      });
+      // Let every continuation of reload #1 run, including the one that used
+      // to release the lock.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      // Save 3 arrives while reload #2 is running. Reload #1's completion used
+      // to clear the lock here, so this save started reload #3 alongside #2.
+      handleFilesChanged(["c.html"], mockPageManager);
+      expect(reload).toHaveBeenCalledTimes(2);
+      expect(maximumReloadsInFlight).toBe(1);
+
+      // Reload #2 finishes; save 3 gets its own trailing reload.
+      pendingReloads[1].resolve();
+      await vi.waitFor(() => {
+        expect(reload).toHaveBeenCalledTimes(3);
+      });
+      pendingReloads[2].resolve();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(reloadsInFlight).toBe(0);
+      expect(maximumReloadsInFlight).toBe(1);
+
+      // The lock is released once the run ends: the next save reloads at once.
+      handleFilesChanged(["d.html"], mockPageManager);
+      expect(reload).toHaveBeenCalledTimes(4);
+      pendingReloads[3].resolve();
+    });
+
+    it("collapses several saves during one reload into a single trailing reload", async () => {
+      const devModeState = new DevModeState(createDefaultConfig());
+      const firstReload = deferred<void>();
+      let reloadCount = 0;
+      const reload = vi.fn(() => {
+        reloadCount += 1;
+        return reloadCount === 1 ? firstReload.promise : Promise.resolve();
+      });
+      const mockPageManager = {
+        hasPages: () => true,
+        getActivePage: () => ({ reload }) as unknown,
+      } as unknown as PageManager;
+      const handleFilesChanged = (
+        devModeState as unknown as {
+          handleFilesChanged: (changed: string[], pm: PageManager) => void;
+        }
+      ).handleFilesChanged.bind(devModeState);
+
+      handleFilesChanged(["a.html"], mockPageManager);
+      handleFilesChanged(["b.html"], mockPageManager);
+      handleFilesChanged(["c.html"], mockPageManager);
+      handleFilesChanged(["d.html"], mockPageManager);
+      firstReload.resolve();
+
+      await vi.waitFor(() => {
+        expect(reload).toHaveBeenCalledTimes(2);
+      });
+      // Give any further (unwanted) reload a chance to start.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(reload).toHaveBeenCalledTimes(2);
+      expect(devModeState.consumePendingReloadEvent()!.files_changed).toEqual(
+        expect.arrayContaining(["a.html", "b.html", "c.html", "d.html"]),
+      );
+    });
   });
 });

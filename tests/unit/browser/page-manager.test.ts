@@ -18,6 +18,7 @@ function createFakePage(url = "about:blank") {
       listeners.set(event, handler);
     }),
     removeAllListeners: vi.fn(),
+    bringToFront: vi.fn().mockResolvedValue(undefined),
     mainFrame: vi.fn(),
     goto: vi.fn().mockResolvedValue(undefined),
     url: () => url,
@@ -88,6 +89,79 @@ describe("PageManager init scripts (issue #18)", () => {
 
     expect(popup.fakePage.evaluateOnNewDocument).toHaveBeenCalledWith("window.__popupInit = 1");
     expect(pageManager.consumeNewTabs()).toHaveLength(1);
+  });
+
+  // #318: a popup takes the browser's focus from the tab Charlotte treats as
+  // active. Charlotte brings the active tab back, but only in a browser it may
+  // rearrange (one it launched itself, headless).
+  describe("re-focusing the active tab after a popup", () => {
+    async function openTabAndFirePopup(options?: { focusTabs?: boolean }) {
+      const pageManager = new PageManager(createDefaultConfig(), undefined, options);
+      const opener = createFakePage();
+      await pageManager.openTab(createFakeBrowserManager(opener.page));
+      const popup = createFakePage("https://example.com/popup");
+      opener.listeners.get("popup")!(popup.page);
+      await new Promise((resolve) => setImmediate(resolve));
+      return { pageManager, opener, popup };
+    }
+
+    it("brings the active tab to the front when Charlotte may focus tabs", async () => {
+      const { pageManager, opener, popup } = await openTabAndFirePopup({ focusTabs: true });
+
+      expect(opener.fakePage.bringToFront).toHaveBeenCalledTimes(1);
+      expect(popup.fakePage.bringToFront).not.toHaveBeenCalled();
+      expect(pageManager.getActivePage()).toBe(opener.page);
+    });
+
+    it("leaves the browser's focus alone when it may not", async () => {
+      const { opener, popup } = await openTabAndFirePopup({ focusTabs: false });
+
+      expect(opener.fakePage.bringToFront).not.toHaveBeenCalled();
+      expect(popup.fakePage.bringToFront).not.toHaveBeenCalled();
+    });
+
+    it("does not focus tabs unless told it may", async () => {
+      const { opener } = await openTabAndFirePopup();
+
+      expect(opener.fakePage.bringToFront).not.toHaveBeenCalled();
+    });
+
+    it("re-focuses the active tab, not the opener, when a background tab opens the popup", async () => {
+      const pageManager = new PageManager(createDefaultConfig(), undefined, { focusTabs: true });
+      const backgroundTab = createFakePage();
+      await pageManager.openTab(createFakeBrowserManager(backgroundTab.page));
+      const activeTab = createFakePage();
+      await pageManager.openTab(createFakeBrowserManager(activeTab.page));
+      backgroundTab.fakePage.bringToFront.mockClear();
+      activeTab.fakePage.bringToFront.mockClear();
+
+      backgroundTab.listeners.get("popup")!(createFakePage("https://example.com/popup").page);
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(activeTab.fakePage.bringToFront).toHaveBeenCalledTimes(1);
+      expect(backgroundTab.fakePage.bringToFront).not.toHaveBeenCalled();
+    });
+
+    it("does not reject when the active tab can no longer be focused", async () => {
+      const unhandledRejections: unknown[] = [];
+      const recordUnhandledRejection = (reason: unknown) => unhandledRejections.push(reason);
+      process.on("unhandledRejection", recordUnhandledRejection);
+      try {
+        const pageManager = new PageManager(createDefaultConfig(), undefined, { focusTabs: true });
+        const opener = createFakePage();
+        opener.fakePage.bringToFront.mockRejectedValue(new Error("Target closed"));
+        await pageManager.openTab(createFakeBrowserManager(opener.page));
+
+        opener.listeners.get("popup")!(createFakePage("https://example.com/popup").page);
+        await new Promise((resolve) => setImmediate(resolve));
+        await new Promise((resolve) => setImmediate(resolve));
+
+        expect(unhandledRejections).toEqual([]);
+        expect(pageManager.consumeNewTabs()).toHaveLength(1);
+      } finally {
+        process.off("unhandledRejection", recordUnhandledRejection);
+      }
+    });
   });
 
   it("applies registered scripts to adopted CDP pages", async () => {

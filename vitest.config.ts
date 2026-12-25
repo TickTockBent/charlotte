@@ -11,6 +11,11 @@ export default defineConfig({
   test: {
     globals: true,
     testTimeout: 30000,
+    // Setup and teardown hooks launch and close Chromium, navigate, and start
+    // servers. Vitest's 10 s default is too tight for that on a busy host: a
+    // slow hook fails the whole suite with "Hook timed out in 10000ms" though
+    // nothing is wrong. Give hooks the same budget as tests.
+    hookTimeout: 30000,
     // Git worktrees (agent sandboxes, .claude/worktrees/) live inside the
     // repo and contain full copies of tests/ — never collect from them.
     exclude: ["**/node_modules/**", "**/.claude/**", "**/dist/**"],

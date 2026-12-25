@@ -14,7 +14,7 @@ import {
   renderActivePage,
   renderAfterAction,
   formatPageResponse,
-  stripEmptyFields,
+  capPagePayload,
   handleToolError,
   isElementPresentOnActivePage,
   readDomQueryElementState,
@@ -98,7 +98,7 @@ const waitForTool = defineTool({
               text: JSON.stringify({
                 session_id: DEFAULT_SESSION_ID,
                 ...timeoutError.toResponse(),
-                page: stripEmptyFields(representation),
+                page: capPagePayload(representation, deps.config.limits.maxResponseBytes),
               }),
             },
           ],
@@ -107,7 +107,9 @@ const waitForTool = defineTool({
       }
 
       const representation = await renderAfterAction(deps);
-      return formatPageResponse(representation);
+      return formatPageResponse(representation, {
+        maxResponseBytes: deps.config.limits.maxResponseBytes,
+      });
     } catch (error: unknown) {
       return handleToolError(error);
     }

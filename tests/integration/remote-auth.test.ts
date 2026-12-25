@@ -71,7 +71,13 @@ describe("I4: a request without a valid token never reaches the session", () => 
     };
 
     beforeAll(async () => {
-      harness = await setupUnlaunchedHttpHarness();
+      // Fixtures are served over HTTP (HTTP mode only opens network URLs). The
+      // browser launches after HTTP startup has armed the SSRF guard, so
+      // loopback is carved out for the fixture server.
+      harness = await setupUnlaunchedHttpHarness({
+        serveDirectory: FIXTURES_DIR,
+        navigationGuardAllowlist: ["127.0.0.0/8"],
+      });
     });
 
     afterAll(async () => {
@@ -133,7 +139,7 @@ describe("I4: a request without a valid token never reaches the session", () => 
 
     it("still serves a tool call once the token is right (the harness is not broken)", async () => {
       const result = await harness.callTool("charlotte_navigate", {
-        url: `file://${path.join(FIXTURES_DIR, "simple.html")}`,
+        url: `${harness.fixtureServer!.url}/simple.html`,
       });
       const payload = parseToolJson<Record<string, unknown>>(result);
 

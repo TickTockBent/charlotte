@@ -10,6 +10,7 @@ import { RendererPipeline } from "../../src/renderer/renderer-pipeline.js";
 import { ElementIdGenerator } from "../../src/renderer/element-id-generator.js";
 import { SnapshotStore } from "../../src/state/snapshot-store.js";
 import { ArtifactStore } from "../../src/state/artifact-store.js";
+import { StaticServer } from "../../src/dev/static-server.js";
 import { createDefaultConfig } from "../../src/types/config.js";
 import type { SessionContext } from "../../src/core/types.js";
 import { startHttpTransport, type HttpTransportHandle } from "../../src/transports/http.js";
@@ -28,7 +29,7 @@ import { pollUntil } from "../helpers/poll.js";
  * that directly through `BrowserManager.isConnected()`.
  */
 
-const SIMPLE_FIXTURE = `file://${path.resolve(import.meta.dirname, "../fixtures/pages/simple.html")}`;
+const FIXTURES_DIR = path.resolve(import.meta.dirname, "../fixtures/pages");
 const TEST_TOKEN = "test-token-3f9a2c";
 
 interface JsonRpcResponse {
@@ -64,6 +65,9 @@ describe("HTTP transport (slice 1 step 2 smoke)", () => {
   let transport: HttpTransportHandle;
   let baseUrl: string;
   let artifactDirectory: string;
+  // HTTP mode only opens network URLs, so the fixture is served over HTTP.
+  let fixtureServer: StaticServer;
+  let simpleFixtureUrl: string;
   let requestId = 0;
 
   /** POST a JSON-RPC message to /mcp, optionally with a bearer token. */
@@ -107,12 +111,22 @@ describe("HTTP transport (slice 1 step 2 smoke)", () => {
       config,
     };
 
-    // Port 0 → ephemeral; the handle reports the port actually bound.
+    fixtureServer = new StaticServer();
+    const fixtureInfo = await fixtureServer.start({
+      directoryPath: FIXTURES_DIR,
+      allowedRoot: FIXTURES_DIR,
+    });
+    simpleFixtureUrl = `${fixtureInfo.url}/simple.html`;
+
+    // Port 0 → ephemeral; the handle reports the port actually bound. The
+    // browser launches lazily after startup has armed the SSRF guard, so
+    // loopback is carved out for the fixture server.
     transport = await startHttpTransport(ctx, {
       port: 0,
       host: "127.0.0.1",
       authToken: TEST_TOKEN,
       profile: "browse",
+      allowPrivateNetworks: ["127.0.0.0/8"],
     });
     baseUrl = `http://127.0.0.1:${transport.port}`;
   });
@@ -120,6 +134,7 @@ describe("HTTP transport (slice 1 step 2 smoke)", () => {
   afterAll(async () => {
     await transport?.close();
     await browserManager?.close();
+    await fixtureServer?.stop().catch(() => {});
     await fs.rm(artifactDirectory, { recursive: true, force: true }).catch(() => {});
   });
 
@@ -249,7 +264,7 @@ describe("HTTP transport (slice 1 step 2 smoke)", () => {
     it("navigates to a fixture page and returns a session-tagged payload", async () => {
       const message = await callMcp("tools/call", {
         name: "charlotte_navigate",
-        arguments: { url: SIMPLE_FIXTURE },
+        arguments: { url: simpleFixtureUrl },
       });
 
       expect(message.error).toBeUndefined();
@@ -257,7 +272,7 @@ describe("HTTP transport (slice 1 step 2 smoke)", () => {
       const payload = JSON.parse(content[0].text) as Record<string, unknown>;
 
       expect(payload.session_id).toBe("default");
-      expect(payload.url).toBe(SIMPLE_FIXTURE);
+      expect(payload.url).toBe(simpleFixtureUrl);
       expect(payload.title).toBe("Simple Test Page");
       expect(payload.snapshot_id).toBe(1);
 

@@ -295,6 +295,12 @@ async function buildHttpHarness(
       ...(options.publicOrigin !== undefined ? { publicOrigin: options.publicOrigin } : {}),
       ...(options.debugRequests !== undefined ? { debugRequests: options.debugRequests } : {}),
       ...(options.allowedHosts !== undefined ? { allowedHosts: options.allowedHosts } : {}),
+      // HTTP startup writes this list into the shared config. Pass the harness
+      // allowlist through, so a browser relaunched after startup (idle sweep,
+      // disconnect) gets the same carve-outs as the one launched above.
+      ...(options.navigationGuardAllowlist !== undefined
+        ? { allowPrivateNetworks: options.navigationGuardAllowlist }
+        : {}),
       ...(options.sessionIdleTtlMs !== undefined
         ? { sessionIdleTtlMs: options.sessionIdleTtlMs }
         : {}),

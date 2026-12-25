@@ -750,6 +750,58 @@ export function handleToolError(error: unknown): {
   return formatErrorResponse(sessionError);
 }
 
+/** URL schemes a remote (HTTP) client may open, besides `about:blank`. */
+const REMOTE_NAVIGABLE_PROTOCOLS = new Set(["http:", "https:", "data:"]);
+
+/**
+ * Check a client-supplied URL before Charlotte navigates to it.
+ *
+ * Over stdio the URL is returned unchanged: the local user owns the machine
+ * and may open any scheme. In remote (HTTP) mode only network URLs (`http:`,
+ * `https:`), `data:` and `about:blank` are accepted. Everything else is refused
+ * before any browser activity: `file:` would hand the client files from the
+ * server's disk, `chrome:` pages expose the browser's command line and profile
+ * path, and wrappers such as `view-source:` would reach the same documents.
+ * Only `about:blank` is allowed among `about:` URLs, because Chromium maps the
+ * others (e.g. `about:version`) onto `chrome:` pages.
+ *
+ * `data:` stays allowed: a `data:` document has an opaque origin, and Chromium
+ * refuses its `fetch`, XHR, iframe and navigation attempts on `file:` and
+ * `chrome:` URLs (pinned by tests/integration/remote-url-schemes.test.ts).
+ *
+ * In remote mode the URL is returned in its parsed, serialized form, so the
+ * browser receives exactly the URL that was checked. The refusal names only
+ * the scheme, never the rest of the URL.
+ */
+export function checkNavigationUrl(deps: SessionContext, url: string): string {
+  if (!deps.config.remoteArtifacts.enabled) return url;
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(url);
+  } catch {
+    throw new CharlotteError(
+      CharlotteErrorCode.INVALID_ARGUMENT,
+      "The URL could not be parsed. In remote (HTTP) mode Charlotte only opens absolute " +
+        "http(s) URLs, data: URLs and about:blank.",
+      "Pass an absolute URL including its scheme, e.g. https://example.com/.",
+    );
+  }
+
+  const isAboutBlank = parsedUrl.protocol === "about:" && parsedUrl.pathname === "blank";
+  if (!isAboutBlank && !REMOTE_NAVIGABLE_PROTOCOLS.has(parsedUrl.protocol)) {
+    throw new CharlotteError(
+      CharlotteErrorCode.INVALID_ARGUMENT,
+      `'${parsedUrl.protocol}' URLs cannot be opened in remote (HTTP) mode. Charlotte only ` +
+        "opens http(s) URLs, data: URLs and about:blank here, so pages on the server's " +
+        "filesystem and the browser's internal pages are not reachable.",
+      "Navigate to an http:// or https:// URL. To browse local files, run Charlotte " +
+        "locally over stdio.",
+    );
+  }
+  return parsedUrl.href;
+}
+
 /**
  * True when `candidatePath` is `boundaryDir` itself or lies beneath it.
  * Purely lexical: both paths are normalized with `path.resolve` first, so

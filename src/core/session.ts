@@ -21,6 +21,7 @@ import {
   handleToolError,
   coercedBoolean,
   isRealPathWithin,
+  checkNavigationUrl,
 } from "./tool-helpers.js";
 import { CharlotteError, CharlotteErrorCode } from "../types/errors.js";
 
@@ -415,8 +416,10 @@ const tabOpenTool = defineTool({
   inputSchema: {
     url: z.string().optional().describe("URL to navigate to (default: blank page)"),
   },
-  async handler(deps, { url }) {
+  async handler(deps, { url: requestedUrl }) {
     try {
+      // Same rule as charlotte_navigate, checked before the tab is created.
+      const url = requestedUrl ? checkNavigationUrl(deps, requestedUrl) : undefined;
       await ensureReady(deps);
 
       const tabId = await deps.pageManager.openTab(deps.browserManager, url);

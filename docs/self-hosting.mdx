@@ -50,6 +50,8 @@ Charlotte reads `charlotte.config.json` from its working directory (or a path pa
 
 Every other `http.*` key is documented in [Configuration](https://charlotte.mintlify.site/configuration).
 
+Over HTTP, Charlotte opens only `http(s)` URLs, `data:` URLs and `about:blank`. It refuses `file:` and `chrome:` URLs and `charlotte_dev_serve`, so a client can't read files from your server through the browser. To browse a site on your own network, serve it over HTTP and carve its range out with `http.allowPrivateNetworks`. See [Security](https://charlotte.mintlify.site/security#only-network-urls-over-http).
+
 ## 4. Run it
 
 The shipped `docker-compose.yml` builds and runs the HTTP-mode image:

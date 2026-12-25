@@ -10,6 +10,7 @@ import {
   renderActivePage,
   formatPageResponse,
   handleToolError,
+  checkNavigationUrl,
 } from "./tool-helpers.js";
 
 const detailSchema = z
@@ -92,8 +93,11 @@ const navigateTool = defineTool({
     timeout: z.number().optional().describe("Max wait in ms (default: 30000)"),
     detail: detailSchema,
   },
-  async handler(deps, { url, wait_for, timeout, detail }) {
+  async handler(deps, { url: requestedUrl, wait_for, timeout, detail }) {
     try {
+      // Remote (HTTP) mode opens network URLs only; refuse before any browser
+      // activity. Over stdio the URL passes through unchanged.
+      const url = checkNavigationUrl(deps, requestedUrl);
       await ensureReady(deps);
       const page = deps.pageManager.getActivePage();
 

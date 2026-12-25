@@ -14,12 +14,18 @@ import { setupMcpHarness, type McpHarness } from "../helpers/mcp-harness.js";
  * flipped ON by HTTP startup — so the two harnesses below differ ONLY in whether
  * the flag is set, which is exactly what these tests pin.
  *
- * Navigation is over `file://` so no fixture HTTP server (or SSRF proxy) is in
- * the loop — the behavior under test is entirely in the screenshot handlers.
+ * The HTTP harnesses load fixtures from a local static server, because HTTP
+ * mode only opens network URLs; the stdio harnesses keep `file://`. Either
+ * way the behavior under test is entirely in the screenshot handlers.
  */
 const FIXTURES_DIR = path.resolve(import.meta.dirname, "../fixtures/pages");
 const SIMPLE_URL = `file://${path.join(FIXTURES_DIR, "simple.html")}`;
 const TALL_URL = `file://${path.join(FIXTURES_DIR, "tall.html")}`;
+
+/** Fixture URL on the HTTP harness's static server. */
+function servedFixtureUrl(harness: HttpHarness, fileName: string): string {
+  return `${harness.fixtureServer!.url}/${fileName}`;
+}
 
 interface ContentBlock {
   type: string;
@@ -71,8 +77,10 @@ describe("Remote artifact delivery (D6/D19, I8)", () => {
     let harness: HttpHarness;
 
     beforeAll(async () => {
-      harness = await setupHttpHarness();
-      await harness.callTool("charlotte_navigate", { url: SIMPLE_URL });
+      harness = await setupHttpHarness({ serveDirectory: FIXTURES_DIR });
+      await harness.callTool("charlotte_navigate", {
+        url: servedFixtureUrl(harness, "simple.html"),
+      });
     });
 
     afterAll(async () => {
@@ -209,8 +217,8 @@ describe("Remote artifact delivery (D6/D19, I8)", () => {
     let harness: HttpHarness;
 
     beforeAll(async () => {
-      harness = await setupHttpHarness();
-      await harness.callTool("charlotte_navigate", { url: TALL_URL });
+      harness = await setupHttpHarness({ serveDirectory: FIXTURES_DIR });
+      await harness.callTool("charlotte_navigate", { url: servedFixtureUrl(harness, "tall.html") });
     });
 
     afterAll(async () => {
@@ -241,8 +249,8 @@ describe("Remote artifact delivery (D6/D19, I8)", () => {
     let harness: HttpHarness;
 
     beforeAll(async () => {
-      harness = await setupHttpHarness();
-      await harness.callTool("charlotte_navigate", { url: TALL_URL });
+      harness = await setupHttpHarness({ serveDirectory: FIXTURES_DIR });
+      await harness.callTool("charlotte_navigate", { url: servedFixtureUrl(harness, "tall.html") });
     });
 
     afterAll(async () => {

@@ -17,7 +17,7 @@ import {
 const devServeTool = defineTool({
   name: "charlotte_dev_serve",
   description:
-    "Serve a local directory as a static website and optionally watch for file changes. Navigates to the served URL and returns the page representation. File changes trigger automatic reloads and surface as reload_event on the next tool response.",
+    "Serve a local directory as a static website and optionally watch for file changes. Navigates to the served URL and returns the page representation. File changes trigger automatic reloads and surface as reload_event on the next tool response. Not available in remote (HTTP) mode.",
   inputSchema: {
     path: z.string().describe("Local directory to serve"),
     port: z.number().optional().describe("Port to serve on (default: auto-assign)"),
@@ -25,6 +25,20 @@ const devServeTool = defineTool({
   },
   async handler(deps, { path: directoryPath, port, watch }) {
     try {
+      // In remote (HTTP) mode the path names a directory on the SERVER: serving
+      // it would hand the server's files to the browser, and the response echoes
+      // absolute server paths. Refuse before touching the browser or the
+      // filesystem.
+      if (deps.config.remoteArtifacts.enabled) {
+        throw new CharlotteError(
+          CharlotteErrorCode.INVALID_ARGUMENT,
+          "charlotte_dev_serve is not available in remote (HTTP) mode: the path would name a " +
+            "directory on the server's filesystem, not the client's.",
+          "Run Charlotte locally over stdio to serve a local directory, or serve the site " +
+            "yourself and navigate to its http(s) URL.",
+        );
+      }
+
       await ensureReady(deps);
 
       if (!deps.devModeState) {

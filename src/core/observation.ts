@@ -282,11 +282,6 @@ const observeTool = defineTool({
       .describe(
         '"default" (structured JSON), "tree" (compact structural outline — element types only, cheapest), or "tree-labeled" (structural outline with interactive element labels — shows which button/link/input is which, still ~70% cheaper than minimal JSON)',
       ),
-    selector: z.string().optional().describe("CSS selector to scope observation to a subtree"),
-    include_styles: z
-      .boolean()
-      .optional()
-      .describe("Include computed styles for visible elements (default: false)"),
     output_file: z
       .string()
       .optional()
@@ -294,7 +289,7 @@ const observeTool = defineTool({
         "Write observation data to this file path instead of returning inline. Relative paths resolve against output_dir (see charlotte_configure). Returns only a confirmation with the file path and size.",
       ),
   },
-  async handler(deps, { detail, view, selector, include_styles, output_file }) {
+  async handler(deps, { detail, view, output_file }) {
     try {
       await ensureReady(deps);
 
@@ -316,12 +311,10 @@ const observeTool = defineTool({
       }
 
       const detailLevel = detail ?? "summary";
-      logger.info("Observing page", { detail: detailLevel, selector });
+      logger.info("Observing page", { detail: detailLevel });
 
       const representation = await renderActivePage(deps, {
         detail: detailLevel,
-        selector,
-        includeStyles: include_styles,
         source: "observe",
       });
 

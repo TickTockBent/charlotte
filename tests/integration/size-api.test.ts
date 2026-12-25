@@ -65,6 +65,61 @@ describe("Wave 3 size API (#188, #72, #204)", () => {
       expect(rep.truncation!.full_content).toBeDefined();
       expect(rep.truncation!.full_content!.total_chars).toBeGreaterThan(60);
     });
+
+    // The truncation hints used to tell agents to "scope observation with a
+    // selector" / "use a narrower selector". charlotte_observe accepted a
+    // selector parameter but never applied it, so following the hint returned
+    // the same truncated page.
+    it("only suggests remedies that exist", async () => {
+      const toolList = await harness.client.listTools();
+      const observeTool = toolList.tools.find((tool) => tool.name === "charlotte_observe")!;
+      const observeParameters = Object.keys(observeTool.inputSchema.properties ?? {});
+      const findTool = toolList.tools.find((tool) => tool.name === "charlotte_find")!;
+      const findParameters = Object.keys(findTool.inputSchema.properties ?? {});
+
+      const interactiveCapped = parseToolJson<PageRepresentation>(
+        await harness.callTool("charlotte_observe", { detail: "summary" }),
+      );
+      const fullContentCapped = parseToolJson<PageRepresentation>(
+        await harness.callTool("charlotte_observe", { detail: "full" }),
+      );
+      const hints = [
+        interactiveCapped.truncation!.suggestion,
+        fullContentCapped.truncation!.suggestion,
+        fullContentCapped.structure.full_content!,
+      ];
+
+      // output_file is a real charlotte_observe parameter; a selector is only
+      // ever suggested as part of charlotte_find, which does take one.
+      expect(observeParameters).toContain("output_file");
+      expect(findParameters).toContain("selector");
+      for (const hint of hints) {
+        expect(hint).not.toMatch(/scope observation|narrower selector/i);
+      }
+      expect(interactiveCapped.truncation!.suggestion).toContain("charlotte_find");
+      expect(fullContentCapped.truncation!.suggestion).toContain("output_file");
+    });
+
+    it("does not advertise observe parameters that do nothing", async () => {
+      const toolList = await harness.client.listTools();
+      const observeTool = toolList.tools.find((tool) => tool.name === "charlotte_observe")!;
+      const observeParameters = Object.keys(observeTool.inputSchema.properties ?? {});
+
+      expect(observeParameters.sort()).toEqual(["detail", "output_file", "view"]);
+    });
+
+    it("still answers a caller that passes the removed parameters", async () => {
+      // Older prompts and clients may still send them; they were ignored
+      // before and must not start failing now.
+      const result = await harness.callTool("charlotte_observe", {
+        detail: "minimal",
+        selector: "main",
+        include_styles: true,
+      });
+
+      expect(result.isError).toBeFalsy();
+      expect(parseToolJson<PageRepresentation>(result).url).toContain("size-caps.html");
+    });
   });
 
   describe("formatPageResponse byte ceiling (#188)", () => {

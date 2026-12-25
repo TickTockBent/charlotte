@@ -66,8 +66,6 @@ Each render executes these stages in order:
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `detail` | `"minimal" \| "summary" \| "full"` | `"summary"` | Verbosity level |
-| `selector` | `string` | — | CSS selector to scope rendering |
-| `includeStyles` | `boolean` | `false` | Include computed styles |
 | `source` | `"observe" \| "action" \| "internal"` | `"action"` | Controls auto-snapshot behavior |
 | `forceSnapshot` | `boolean` | `false` | Override auto-snapshot decision |
 
@@ -407,8 +405,6 @@ Get current page state without performing any action.
 |-----------|------|----------|---------|-------------|
 | `detail` | `"minimal" \| "summary" \| "full"` | No | `"summary"` | Verbosity level |
 | `view` | `"default" \| "tree" \| "tree-labeled"` | No | `"default"` | Output format. `"tree"` renders a hierarchical text tree. `"tree-labeled"` adds interactive element IDs. |
-| `selector` | `string` | No | — | CSS selector to scope observation |
-| `include_styles` | `boolean` | No | `false` | Include computed styles |
 | `output_file` | `string` | No | — | Write to file instead of returning inline. Relative paths resolve against `output_dir`. |
 
 #### `charlotte_find`

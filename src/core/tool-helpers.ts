@@ -68,8 +68,6 @@ export async function ensureReady(
 
 export interface RenderOptions {
   detail?: DetailLevel;
-  selector?: string;
-  includeStyles?: boolean;
   /** Who triggered this render. Controls auto-snapshot behavior. */
   source?: "observe" | "action" | "internal";
   /** Force a snapshot regardless of auto_snapshot config. */
@@ -88,13 +86,7 @@ export async function renderActivePage(
   deps: SessionContext,
   options: RenderOptions = {},
 ): Promise<PageRepresentation> {
-  const {
-    detail = "summary",
-    selector,
-    includeStyles,
-    source = "internal",
-    forceSnapshot = false,
-  } = options;
+  const { detail = "summary", source = "internal", forceSnapshot = false } = options;
 
   const page = deps.pageManager.getActivePage();
 
@@ -130,11 +122,7 @@ export async function renderActivePage(
   // ID-map swap doesn't carry them over.
   pruneStaleDomQueryIds(deps);
 
-  const representation = await deps.rendererPipeline.render(page, {
-    detail,
-    selector,
-    includeStyles,
-  });
+  const representation = await deps.rendererPipeline.render(page, { detail });
 
   // Attach collected errors from page manager
   representation.errors = {
@@ -548,7 +536,8 @@ function degradeOversizedResponse(
       reason: `Full response exceeded ${maxBytes} bytes and was replaced with this summary.`,
       suggestion:
         "Re-run with output_file to write the full page representation to disk, " +
-        "or use a narrower detail level / selector (e.g. charlotte_find for specific elements).",
+        "use a narrower detail level (minimal, or view: tree), " +
+        "or use charlotte_find to fetch specific elements.",
     },
   };
 

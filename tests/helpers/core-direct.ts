@@ -88,7 +88,7 @@ export async function setupCoreDirectHarness(
   options.configOverrides?.(config);
 
   const cdpSessionManager = new CDPSessionManager();
-  const pageManager = new PageManager(config, cdpSessionManager);
+  const pageManager = new PageManager(config, cdpSessionManager, { focusTabs: true });
   await pageManager.openTab(browserManager);
 
   // Mirror src/index.ts / mcp-harness.ts: reset PageManager + CDP caches when

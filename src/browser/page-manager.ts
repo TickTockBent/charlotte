@@ -189,10 +189,25 @@ export class PageManager {
    */
   private lastNavigationBlock: NavigationDenyInfo | null = null;
 
-  constructor(config?: CharlotteConfig, cdpSessionManager?: CDPSessionManager) {
+  /**
+   * Whether Charlotte may change which tab the browser shows on its own
+   * initiative. True only when Charlotte launched the browser itself and it is
+   * headless: nobody is looking at it, so the browser's focused tab should
+   * simply follow Charlotte's active tab. When attached to someone else's
+   * browser, or running headed, switching the visible tab unasked would pull
+   * it out from under the person using it.
+   */
+  private readonly focusTabs: boolean;
+
+  constructor(
+    config?: CharlotteConfig,
+    cdpSessionManager?: CDPSessionManager,
+    options?: { focusTabs?: boolean },
+  ) {
     // Accept optional config; callers without config get a permissive default
     this.config = config ?? createDefaultConfig();
     this.cdpSessionManager = cdpSessionManager;
+    this.focusTabs = options?.focusTabs ?? false;
     this.initScripts = [...(this.config.initScripts ?? [])];
   }
 
@@ -502,6 +517,34 @@ export class PageManager {
     this.newTabQueue.push(popupTabId);
 
     logger.info(`Captured popup as ${popupTabId}`, { url: popupPage.url() });
+
+    this.refocusActiveTabAfterPopup();
+  }
+
+  /**
+   * Chrome shows a new popup in front of the tab that opened it. Charlotte
+   * keeps the opener as its active tab (the popup is reported in
+   * `opened_tabs` and the agent switches to it if it wants to), so without
+   * this the tab Charlotte acts on is left hidden and unfocused: its
+   * `document.hasFocus()` is false, its `visibilityState` is "hidden", and
+   * timers and animation frames in it are throttled (#318).
+   *
+   * Bring the active tab back to the front. That is the active tab, not
+   * necessarily the opener: a background tab can open a popup too.
+   */
+  private refocusActiveTabAfterPopup(): void {
+    if (!this.focusTabs || this.activeTabId === null) return;
+    const activeTabIdAtPopup = this.activeTabId;
+    const activePage = this.pages.get(activeTabIdAtPopup)?.page;
+    if (!activePage) return;
+
+    // The popup handler is synchronous, so this runs in the background. It
+    // never rejects: a tab that closed in the meantime is not an error.
+    void activePage.bringToFront().catch((error: unknown) => {
+      logger.debug(`Could not re-focus ${activeTabIdAtPopup} after a popup`, {
+        error: (error as Error).message,
+      });
+    });
   }
 
   /**

@@ -100,7 +100,7 @@ export async function setupMcpHarness(options: HarnessOptions = {}): Promise<Mcp
   options.configOverrides?.(config);
 
   const cdpSessionManager = new CDPSessionManager();
-  const pageManager = new PageManager(config, cdpSessionManager);
+  const pageManager = new PageManager(config, cdpSessionManager, { focusTabs: true });
   await pageManager.openTab(browserManager);
 
   // Mirror src/index.ts: reset PageManager + CDP caches when the browser

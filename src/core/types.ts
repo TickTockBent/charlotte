@@ -94,6 +94,17 @@ export interface ToolDefinition<Shape extends ToolInputShape = ToolInputShape> {
   description: string;
   /** Zod raw shape — passed verbatim to the transport's tool registration. */
   inputSchema: Shape;
+  /**
+   * Set on tools that need the active page to respond: anything that runs
+   * script in it, reads its DOM, or sends it input. While a JavaScript dialog
+   * is open the page answers nothing, so such a tool would hold its call open
+   * until the dialog is handled. A tool with this flag is refused up front
+   * with `DIALOG_BLOCKING` instead (see `src/core/dialog-guard.ts`).
+   *
+   * Leave it unset on tools that work at the browser level and can get the
+   * agent out: observe (which reports the dialog), dialog, navigation, tabs.
+   */
+  blockedByDialog?: boolean;
   handler(ctx: SessionContext, args: ToolInputArgs<Shape>): Promise<ToolResult>;
 }
 

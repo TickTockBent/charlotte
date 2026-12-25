@@ -179,6 +179,7 @@ const setCookiesTool = defineTool({
 // ─── charlotte_set_headers ───
 const setHeadersTool = defineTool({
   name: "charlotte_set_headers",
+  blockedByDialog: true,
   description:
     "Set extra HTTP headers for subsequent requests. Headers persist for all navigations on the active page.",
   inputSchema: {
@@ -509,6 +510,7 @@ const tabCloseTool = defineTool({
 
 const viewportTool = defineTool({
   name: "charlotte_viewport",
+  blockedByDialog: true,
   description:
     'Change the browser viewport. Use custom width/height, a generic preset (dimensions only), or a named device like "iPhone 15" (any Puppeteer KnownDevices name), which also emulates device pixel ratio, touch, mobile mode, and user agent. Returns page representation at the new viewport size.',
   inputSchema: {
@@ -610,6 +612,7 @@ const THROTTLE_PRESETS: Record<
 
 const networkTool = defineTool({
   name: "charlotte_network",
+  blockedByDialog: true,
   description:
     "Configure network conditions for the active page. Set throttling presets, block URL patterns, or enable request logging.",
   inputSchema: {

@@ -100,6 +100,7 @@ async function classifyFillableNode(
 // ─── charlotte_click ───
 const clickTool = defineTool({
   name: "charlotte_click",
+  blockedByDialog: true,
   description:
     "Click an interactive element on the page. Returns full page representation after the click.",
   inputSchema: {
@@ -152,6 +153,7 @@ const clickTool = defineTool({
 // ─── charlotte_click_at ───
 const clickAtTool = defineTool({
   name: "charlotte_click_at",
+  blockedByDialog: true,
   description:
     "Click at specific page coordinates. Use when target elements are not in the accessibility tree (custom widgets, canvas, non-semantic interactive divs). Dispatches real CDP-level mouse events. Returns full page representation after the click.",
   inputSchema: {
@@ -205,6 +207,7 @@ const clickAtTool = defineTool({
 // ─── charlotte_type ───
 const typeTool = defineTool({
   name: "charlotte_type",
+  blockedByDialog: true,
   description: "Type text into an input element. Returns full page representation after typing.",
   inputSchema: {
     element_id: z.string().describe("Target input element ID"),
@@ -282,6 +285,7 @@ const typeTool = defineTool({
 // ─── charlotte_select ───
 const selectTool = defineTool({
   name: "charlotte_select",
+  blockedByDialog: true,
   description:
     "Select an option in a select/dropdown element. Returns full page representation after selection.",
   inputSchema: {
@@ -315,6 +319,7 @@ const selectTool = defineTool({
 // ─── charlotte_toggle ───
 const toggleTool = defineTool({
   name: "charlotte_toggle",
+  blockedByDialog: true,
   description:
     "Toggle a checkbox or switch element. Returns full page representation after toggle.",
   inputSchema: {
@@ -373,6 +378,7 @@ const toggleTool = defineTool({
 // ─── charlotte_submit ───
 const submitTool = defineTool({
   name: "charlotte_submit",
+  blockedByDialog: true,
   description:
     "Submit a form. Can submit by form ID or by clicking its submit button. Returns full page representation after submission.",
   inputSchema: {
@@ -436,6 +442,7 @@ const submitTool = defineTool({
 // ─── charlotte_scroll ───
 const scrollTool = defineTool({
   name: "charlotte_scroll",
+  blockedByDialog: true,
   description:
     "Scroll the page or a specific container. Returns full page representation after scrolling.",
   inputSchema: {
@@ -537,6 +544,7 @@ const scrollTool = defineTool({
 // ─── charlotte_hover ───
 const hoverTool = defineTool({
   name: "charlotte_hover",
+  blockedByDialog: true,
   description:
     "Hover over an element to trigger hover states. Returns full page representation after hover.",
   inputSchema: {
@@ -565,6 +573,7 @@ const hoverTool = defineTool({
 // ─── charlotte_drag ───
 const dragTool = defineTool({
   name: "charlotte_drag",
+  blockedByDialog: true,
   description:
     "Drag an element to another element. Uses mouse primitives to simulate drag-and-drop. Returns full page representation after the drag.",
   inputSchema: {
@@ -619,6 +628,7 @@ const dragTool = defineTool({
 // ─── charlotte_key ───
 const keyTool = defineTool({
   name: "charlotte_key",
+  blockedByDialog: true,
   description:
     "Send keyboard input to the page or a specific element. Supports single key with modifiers, or a sequence of keys. Use for keyboard-driven UIs (games, terminals, code editors) and non-input elements with keydown listeners.",
   inputSchema: {
@@ -742,6 +752,7 @@ const keyTool = defineTool({
 // ─── charlotte_upload ───
 const uploadTool = defineTool({
   name: "charlotte_upload",
+  blockedByDialog: true,
   description:
     "Set files on a file input element. Validates that files exist and that the target is a file input. Returns full page representation after upload. Not available in remote (HTTP) mode.",
   inputSchema: {
@@ -808,6 +819,7 @@ const FILLABLE_TYPES = new Set([
 
 const fillFormTool = defineTool({
   name: "charlotte_fill_form",
+  blockedByDialog: true,
   description:
     "Fill multiple form fields in a single call. Auto-detects element types (text input, select, checkbox, etc.) and applies the appropriate action. Returns a single page representation with delta covering all changes. All fields are validated up front before any field is mutated; if validation fails, no fields are changed. Note: if a field action fails mid-list (e.g. a handler throws after earlier fields succeeded), earlier fields remain applied.",
   inputSchema: {

@@ -309,6 +309,26 @@ export function isElementIdOnActivePage(
 }
 
 /**
+ * True when the element an ID stands for is on the active page right now.
+ *
+ * For an accessibility-derived ID this is {@link isElementIdOnActivePage}: the
+ * caller renders first, and the fresh ID map says whether the element is there.
+ * A selector-mode (`dom-`) ID is different: its registration outlives renders
+ * and stays in the map after its element has been removed, so the map alone
+ * would report a removed element as present for the rest of the document's
+ * life. For those, ask the registered node itself.
+ */
+export async function isElementPresentOnActivePage(
+  deps: SessionContext,
+  elementId: string,
+): Promise<boolean> {
+  if (!isElementIdOnActivePage(deps, elementId)) return false;
+  const domRegistration = deps.elementIdGenerator.getDomQueryRegistration(elementId);
+  if (!domRegistration) return true;
+  return isDomQueryNodeConnected(deps, deps.pageManager.getActivePage(), domRegistration);
+}
+
+/**
  * Drop every dom- registration whose document has been replaced (#299). The
  * registrations are global to the session but each is stamped with the tab it
  * came from, so a navigation in a background tab only invalidates that tab's

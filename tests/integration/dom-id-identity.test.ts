@@ -148,4 +148,64 @@ describe("selector-mode element IDs keep pointing at their element (#322)", () =
       expect(await readLastArchivedRow()).toBe(rowName);
     }
   });
+
+  // wait_for's "exists" and "removed" used to consult only the ID map, and a
+  // dom- registration stays in that map after its element is removed. So
+  // "removed" never came true for a dom- ID, and "exists" stayed true.
+  describe("charlotte_wait_for with a dom- ID", () => {
+    it("state 'removed' resolves once the element is removed", async () => {
+      const [alphaButtonId] = await findArchiveButtonIds();
+
+      // Remove Alpha's row shortly after the wait has started polling.
+      await harness.pageManager.getActivePage().evaluate(() => {
+        setTimeout(() => document.getElementById("remove-first")!.click(), 300);
+      });
+      const waitResult = await harness.callTool("charlotte_wait_for", {
+        element_id: alphaButtonId,
+        state: "removed",
+        timeout: 5000,
+      });
+
+      expect(waitResult.isError).toBeFalsy();
+    });
+
+    it("state 'removed' still times out while the element is there", async () => {
+      const [alphaButtonId] = await findArchiveButtonIds();
+
+      const waitResult = await harness.callTool("charlotte_wait_for", {
+        element_id: alphaButtonId,
+        state: "removed",
+        timeout: 400,
+      });
+
+      expect(waitResult.isError).toBe(true);
+      expect(parseToolJson<ErrorPayload>(waitResult).error.code).toBe("TIMEOUT");
+    });
+
+    it("state 'exists' resolves for an element that is there", async () => {
+      const [alphaButtonId] = await findArchiveButtonIds();
+
+      const waitResult = await harness.callTool("charlotte_wait_for", {
+        element_id: alphaButtonId,
+        state: "exists",
+        timeout: 2000,
+      });
+
+      expect(waitResult.isError).toBeFalsy();
+    });
+
+    it("state 'exists' times out for an element that has been removed", async () => {
+      const [alphaButtonId] = await findArchiveButtonIds();
+      await clickPageButton("remove-first");
+
+      const waitResult = await harness.callTool("charlotte_wait_for", {
+        element_id: alphaButtonId,
+        state: "exists",
+        timeout: 400,
+      });
+
+      expect(waitResult.isError).toBe(true);
+      expect(parseToolJson<ErrorPayload>(waitResult).error.code).toBe("TIMEOUT");
+    });
+  });
 });

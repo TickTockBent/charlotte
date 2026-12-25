@@ -176,6 +176,19 @@ describe("StaticServer", () => {
     expect(response.status).toBe(403);
   });
 
+  it("returns 400 for malformed percent-encoding instead of a 500", async () => {
+    server = new StaticServer();
+    const info = await server.start({ directoryPath: FIXTURES_DIR });
+
+    // decodeURIComponent throws URIError on a truncated UTF-8 sequence.
+    const response = await fetch(`${info.url}/%E0%A4%A`);
+
+    expect(response.status).toBe(400);
+    // The server keeps serving afterwards.
+    const followUp = await fetch(`${info.url}/simple.html`);
+    expect(followUp.status).toBe(200);
+  });
+
   it("returns 403 for symlinks that escape the served root", async () => {
     // Must create tempDir within cwd() (allowedRoot default) so the server can start
     const tempRoot = await fs.mkdtemp(

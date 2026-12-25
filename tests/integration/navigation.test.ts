@@ -179,7 +179,9 @@ describe("Navigation integration", () => {
   describe("formatPageResponse", () => {
     it("formats representation as MCP tool response", async () => {
       const representation = await renderActivePage(deps, { detail: "minimal" });
-      const response = formatPageResponse(representation);
+      const response = formatPageResponse(representation, {
+        maxResponseBytes: deps.config.limits.maxResponseBytes,
+      });
 
       expect(response.content).toHaveLength(1);
       expect(response.content[0].type).toBe("text");

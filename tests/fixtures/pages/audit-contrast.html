@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Contrast Audit Backgrounds</title>
+  <style>
+    body { font-family: sans-serif; padding: 20px; background: #fff; }
+    .dark-panel { background: #222; padding: 10px; }
+    .translucent-panel { background: rgba(0, 0, 0, 0.5); padding: 10px; }
+    .gradient-panel { background-image: linear-gradient(#000, #fff); padding: 10px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1 id="page-title" style="color: #000">Contrast audit backgrounds</h1>
+
+    <!-- No background of its own: drawn on the body's white. Low contrast. -->
+    <p id="inherited-low" style="color: #ccc">Pale text on the inherited white background</p>
+
+    <!-- Class attribute with repeated whitespace. -->
+    <p id="spaced-classes" class="first   second" style="color: #ccc">Pale text with two classes</p>
+
+    <div class="dark-panel">
+      <!-- Fine on the dark panel; would be "low contrast" against white. -->
+      <p id="light-on-dark" style="color: #eee">Light text on a dark panel</p>
+      <!-- Low contrast against the dark panel; would pass against white. -->
+      <p id="dark-on-dark" style="color: #333">Dark text on a dark panel</p>
+    </div>
+
+    <div class="translucent-panel">
+      <!-- Half-black over white composites to mid grey; #777 on that is unreadable. -->
+      <span id="on-translucent" style="color: #777">Grey text on a translucent panel</span>
+    </div>
+
+    <div class="gradient-panel">
+      <!-- The backdrop is an image: unknown, so not reported. -->
+      <p id="on-gradient" style="color: #ccc">Pale text over a gradient</p>
+    </div>
+
+    <!-- Not rendered, so nothing to check. -->
+    <p id="hidden-low" style="display: none; color: #ccc">Hidden pale text</p>
+
+    <!-- SVG className is an SVGAnimatedString, not a string. -->
+    <svg class="chart" width="200" height="40" role="img" aria-label="Chart">
+      <text class="chart-label" x="10" y="25" style="background-color: #fff">Chart label</text>
+    </svg>
+
+    <script>
+      window.contrastFixtureReady = "script text inside body must not be audited";
+    </script>
+  </main>
+</body>
+</html>

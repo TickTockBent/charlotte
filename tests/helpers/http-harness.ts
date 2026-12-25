@@ -235,7 +235,7 @@ async function buildHttpHarness(
   const browserManager = new BrowserManager(config, { noSandbox: resolveTestNoSandbox() });
 
   const cdpSessionManager = new CDPSessionManager();
-  const pageManager = new PageManager(config, cdpSessionManager);
+  const pageManager = new PageManager(config, cdpSessionManager, { focusTabs: true });
 
   // Mirror src/index.ts: reset per-session state on disconnect (#201) and feed
   // the filtering proxy's refusals to PageManager (D15). Both wired BEFORE

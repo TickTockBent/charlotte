@@ -161,6 +161,32 @@ export function assertTypingDurationWithinLimit(
   }
 }
 
+/**
+ * How long a single interaction may run before the tool gives up on it.
+ *
+ * An action normally finishes in milliseconds. One that never settles and
+ * opens no dialog would otherwise hold the tool call open until the MCP
+ * client's own timeout, with no explanation.
+ */
+export const DEFAULT_ACTION_TIMEOUT_MS = 30000;
+
+/**
+ * Action timeout for an operation that types `keystrokeCount` keys with
+ * `keystrokeDelayMs` between them: the time the typing is expected to take,
+ * plus the normal allowance. Slow typing is allowed to run for up to
+ * {@link MAX_TYPING_DURATION_MS} on its own, so it cannot share the flat
+ * default.
+ */
+export function typingActionTimeoutMs(
+  keystrokeCount: number,
+  keystrokeDelayMs: number | undefined,
+): number {
+  const expectedTypingMs = Math.round(
+    keystrokeCount * Math.max(keystrokeDelayMs ?? 0, 2) * TYPING_OVERHEAD_FACTOR,
+  );
+  return DEFAULT_ACTION_TIMEOUT_MS + expectedTypingMs;
+}
+
 /** Maps short modifier names to Puppeteer KeyInput values. */
 export const MODIFIER_KEY_MAP: Record<string, KeyInput> = {
   ctrl: "Control" as KeyInput,
@@ -226,87 +252,155 @@ export async function clickAtCoordinates(
 }
 
 /**
- * Wait for any navigation triggered by an action, or fall back to a brief settle pause.
+ * Wait until the main document reports `readyState === "complete"`, up to
+ * `timeoutMs`. Returns at once when the document has already loaded, which is
+ * the case for a same-document navigation (pushState, hash change), an iframe
+ * navigation, and a cross-document navigation that finished before we looked.
  *
- * Listens for the `framenavigated` CDP event to detect if a click caused navigation.
- * If navigation is detected within `detectionWindowMs`, waits for the page load event
- * (up to `loadTimeoutMs`). If no navigation fires, returns after `settleMs`.
+ * `page.waitForNavigation` can't be used here: by the time `framenavigated`
+ * has fired the navigation is already committed, so a fresh
+ * `waitForNavigation` waits for a *second* navigation and runs out its whole
+ * timeout whenever the page loaded quickly (#323).
+ */
+async function waitForDocumentLoaded(
+  page: Page,
+  timeoutMs: number,
+  abortSignal: AbortSignal,
+): Promise<void> {
+  try {
+    await page.waitForFunction(() => document.readyState === "complete", {
+      timeout: timeoutMs,
+      signal: abortSignal,
+    });
+  } catch {
+    // Timed out, aborted (a dialog opened), or the page went away. Either way,
+    // render what we have.
+    logger.debug("Post-navigation load wait ended before the document reported complete");
+  }
+}
+
+/**
+ * Run an action, then wait for any navigation it triggered, or fall back to a
+ * brief settle pause.
  *
- * Also races against dialog events — if the action triggers a JavaScript dialog
- * (alert, confirm, prompt, beforeunload), the action promise will block indefinitely.
- * This function detects that and returns early so the caller can surface `pending_dialog`.
+ * The action is never cut short for being slower than the navigation
+ * detection window (slow typing, key sequences, drags). It stops being waited
+ * for in two cases only. A JavaScript dialog (alert, confirm, prompt,
+ * beforeunload) blocks the action's promise indefinitely, so this returns
+ * early and the caller surfaces `pending_dialog`. And an action still running
+ * after `actionTimeoutMs` is treated as stuck: this throws a `TIMEOUT` error
+ * rather than holding the tool call open with no explanation.
+ *
+ * Once the action has finished, a `framenavigated` event seen at any point
+ * since the action started, or within `detectionWindowMs` after it finished,
+ * counts as a navigation: the function then waits for the document to finish
+ * loading (up to `loadTimeoutMs`). It always ends with a `settleMs` pause for
+ * in-page DOM updates.
  */
 export async function waitForPossibleNavigation(
   page: Page,
   action: () => Promise<void>,
-  { detectionWindowMs = 500, loadTimeoutMs = 10000, settleMs = 50 } = {},
+  {
+    detectionWindowMs = 500,
+    loadTimeoutMs = 10000,
+    settleMs = 50,
+    actionTimeoutMs = DEFAULT_ACTION_TIMEOUT_MS,
+  } = {},
 ): Promise<void> {
   let navigationDetected = false;
+  let notifyNavigation: () => void = () => {};
+  const navigationPromise = new Promise<void>((resolve) => {
+    notifyNavigation = resolve;
+  });
+  const navigationHandler = () => {
+    navigationDetected = true;
+    notifyNavigation();
+  };
+
   let dialogDetected = false;
-
-  // Listen for navigation start via page event (fires on any navigation)
-  const navigationStartPromise = new Promise<void>((resolve) => {
-    const handler = () => {
-      navigationDetected = true;
-      page.off("framenavigated", handler);
-      resolve();
-    };
-    page.on("framenavigated", handler);
-
-    // Clean up listener if no navigation fires within detection window
-    setTimeout(() => {
-      page.off("framenavigated", handler);
-      resolve();
-    }, detectionWindowMs);
-  });
-
-  // Listen for dialog (blocks the action from completing)
+  let notifyDialog: () => void = () => {};
   const dialogPromise = new Promise<void>((resolve) => {
-    const handler = () => {
-      dialogDetected = true;
-      page.off("dialog", handler);
-      resolve();
-    };
-    page.on("dialog", handler);
-    // Clean up on timeout — if no dialog fires, we don't need this listener
-    setTimeout(() => {
-      page.off("dialog", handler);
-      resolve();
-    }, detectionWindowMs);
+    notifyDialog = resolve;
   });
+  const dialogHandler = () => {
+    dialogDetected = true;
+    notifyDialog();
+  };
 
-  // Race: action vs dialog
-  const actionPromise = action();
-  await Promise.race([
-    actionPromise.then(() => "action" as const),
-    dialogPromise.then(() => "dialog" as const),
-  ]);
-
-  if (dialogDetected) {
-    // Dialog is blocking the action. Don't await actionPromise — it will
-    // resolve later when the dialog is handled via charlotte_dialog.
-    // Guard against unhandled rejection from the fire-and-forget promise.
-    actionPromise.catch(() => {
-      logger.debug("Post-dialog action promise rejected (expected)");
+  const loadWaitAbortController = new AbortController();
+  const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
+  const sleep = (durationMs: number) =>
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        pendingTimers.delete(timer);
+        resolve();
+      }, durationMs);
+      pendingTimers.add(timer);
     });
-    return;
-  }
 
-  // Action completed normally — check for navigation
-  await navigationStartPromise;
+  page.on("framenavigated", navigationHandler);
+  page.on("dialog", dialogHandler);
 
-  if (navigationDetected) {
-    // Navigation occurred — wait for the page to finish loading
-    try {
-      await page.waitForNavigation({ waitUntil: "load", timeout: loadTimeoutMs });
-    } catch {
-      // Page may have already finished loading before we called waitForNavigation,
-      // or the load timed out. Either way, render what we have.
-      logger.debug("Post-navigation load wait ended (page may already be loaded)");
+  try {
+    // The action is not raced against the detection window: one that outlasts
+    // it must still finish before we render (#323). It is raced against a
+    // dialog, and against a much longer bound that only a stuck action reaches.
+    const actionPromise = action();
+    let actionTimedOut = false;
+    await Promise.race([
+      actionPromise,
+      dialogPromise,
+      sleep(actionTimeoutMs).then(() => {
+        actionTimedOut = true;
+      }),
+    ]);
+
+    if (actionTimedOut && !dialogDetected) {
+      // The action is still pending and may yet settle either way; nothing is
+      // listening any more, so keep a late rejection from going unhandled.
+      actionPromise.catch(() => {
+        logger.debug("Timed-out action promise rejected after the tool returned");
+      });
+      const timeoutSeconds = Math.round(actionTimeoutMs / 1000);
+      throw new CharlotteError(
+        CharlotteErrorCode.TIMEOUT,
+        `The action did not finish within ${timeoutSeconds} seconds.`,
+        "The page may be busy or unresponsive, and the action may still take effect. Call charlotte_observe to see the current state before retrying.",
+      );
     }
-  } else {
-    // No navigation — brief settle for in-page DOM updates
-    await new Promise((resolve) => setTimeout(resolve, settleMs));
+
+    if (dialogDetected) {
+      // Dialog is blocking the action. Don't await actionPromise — it will
+      // resolve later when the dialog is handled via charlotte_dialog.
+      // Guard against unhandled rejection from the fire-and-forget promise.
+      actionPromise.catch(() => {
+        logger.debug("Post-dialog action promise rejected (expected)");
+      });
+      return;
+    }
+
+    // Action completed normally — give a navigation it caused time to commit.
+    if (!navigationDetected) {
+      await Promise.race([navigationPromise, dialogPromise, sleep(detectionWindowMs)]);
+    }
+    if (dialogDetected) return;
+
+    if (navigationDetected) {
+      await Promise.race([
+        waitForDocumentLoaded(page, loadTimeoutMs, loadWaitAbortController.signal),
+        dialogPromise,
+      ]);
+      if (dialogDetected) return;
+    }
+
+    // Brief settle for in-page DOM updates (and load handlers).
+    await Promise.race([sleep(settleMs), dialogPromise]);
+  } finally {
+    page.off("framenavigated", navigationHandler);
+    page.off("dialog", dialogHandler);
+    loadWaitAbortController.abort();
+    for (const timer of pendingTimers) clearTimeout(timer);
+    pendingTimers.clear();
   }
 }
 

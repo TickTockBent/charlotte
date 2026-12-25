@@ -7,8 +7,11 @@ import type { DocumentKey } from "../browser/page-manager.js";
  * A selector-registered element discovered via charlotte_find's CSS selector
  * mode. These live in a separate map that survives {@link ElementIdGenerator.replaceWith}
  * (which wipes the per-render maps) so the ID keeps working across the renders
- * that every interaction tool triggers. The originating selector is retained so
- * {@link resolveElement} can re-query a fresh backend node ID when the DOM mutates.
+ * that every interaction tool triggers. The ID stands for the node in
+ * `backendDOMNodeId`: {@link resolveElement} resolves it while that node is
+ * still in the document and refuses it afterwards (#322). The originating
+ * selector is kept for error messages, so the agent can be told how to get a
+ * current ID.
  */
 export interface DomQueryRegistration {
   backendDOMNodeId: number;
@@ -16,9 +19,11 @@ export interface DomQueryRegistration {
   /** CSS selector that produced this element. */
   selector: string;
   /**
-   * Raw position of this element in `DOM.querySelectorAll`'s result list —
-   * including positions held by nodes that failed `DOM.describeNode` and were
-   * skipped. Re-resolution indexes the raw list, so the two must agree (#220).
+   * Raw position of this element in `DOM.querySelectorAll`'s result list when
+   * the ID was issued — including positions held by nodes that failed
+   * `DOM.describeNode` and were skipped (#220). Part of the ID's hash. It is
+   * not used to find the element again: positions shift when matches are
+   * inserted or removed (#322).
    */
   matchIndex: number;
   /**
@@ -98,9 +103,7 @@ export class ElementIdGenerator {
 
   /**
    * Register a selector-mode (`dom-`) element so its ID survives subsequent
-   * renders. The originating selector + match index are retained so the
-   * element can be re-resolved against the live DOM even after the backend
-   * node ID changes.
+   * renders.
    */
   registerDomQueryId(elementId: string, registration: DomQueryRegistration): void {
     this.usedIds.add(elementId);

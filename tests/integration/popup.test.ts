@@ -157,10 +157,18 @@ describe("Popup tab capture", () => {
   it("does not report opened_tabs for same-tab navigation", async () => {
     const page = pageManager.getActivePage();
 
+    // Click through evaluate, like the tests above: by now earlier tests have
+    // opened popups, so this tab is in the background, where Puppeteer's
+    // page.click never resolves. That used to go unnoticed because
+    // waitForPossibleNavigation abandoned any action after 500 ms (#323), so
+    // this test passed without the link ever being clicked.
     await waitForPossibleNavigation(page, async () => {
-      await page.click("#same-tab-link");
+      await page.evaluate(() => {
+        document.getElementById("same-tab-link")!.click();
+      });
     });
 
+    expect(page.url()).toContain("/simple.html");
     const newTabs = pageManager.consumeNewTabs();
     expect(newTabs.length).toBe(0);
   });

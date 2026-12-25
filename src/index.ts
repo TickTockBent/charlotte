@@ -61,7 +61,11 @@ async function buildSessionContext(resolved: ResolvedOptions): Promise<SessionCo
   // In CDP mode, connection + page adoption happen lazily on first tool call,
   // so the remote browser isn't contacted until actually needed.
   const cdpSessionManager = new CDPSessionManager();
-  const pageManager = new PageManager(config, cdpSessionManager);
+  const pageManager = new PageManager(config, cdpSessionManager, {
+    // Only a headless browser Charlotte launched itself: never switch the
+    // visible tab of a browser someone else is using.
+    focusTabs: !resolved.cdpEndpoint && resolved.headless,
+  });
   const browserManager = new BrowserManager(
     config,
     { headless: resolved.headless, noSandbox: resolved.noSandbox },

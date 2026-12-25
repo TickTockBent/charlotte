@@ -175,10 +175,11 @@ export async function resolveElement(
 ): Promise<ResolvedElement> {
   const page = deps.pageManager.getActivePage();
 
-  // Step 0: Selector-mode (dom-) IDs re-resolve against the live DOM. The
-  // stored backend node ID can go stale (DOM mutation, partial re-render), so
-  // re-run the originating selector to get a fresh node ID. This is also what
-  // keeps dom- IDs working after fill_form's pre-render (issue #191).
+  // Step 0: Selector-mode (dom-) IDs live in a durable registration, not in
+  // the per-render maps, which is what keeps them working across the renders
+  // every interaction tool triggers (#191). An ID stands for the node it was
+  // issued for: it resolves while that node is still in the document and
+  // fails once it is gone (#322).
   const domRegistration = deps.elementIdGenerator.getDomQueryRegistration(elementId);
   if (domRegistration && isStaleDomRegistration(deps, domRegistration)) {
     // The document the selector ran against has been replaced (#299). Never
@@ -204,15 +205,20 @@ export async function resolveElement(
     );
   }
   if (domRegistration) {
-    const reResolved = await reResolveDomQueryId(deps, elementId, domRegistration);
-    if (reResolved) {
-      return reResolved;
+    if (await isDomQueryNodeConnected(deps, page, domRegistration)) {
+      return {
+        page,
+        backendNodeId: domRegistration.backendDOMNodeId,
+        frameId: domRegistration.frameId,
+      };
     }
-    // Selector no longer matches — element is genuinely gone.
+    // The node the ID was issued for has left the document. Do not hand the
+    // ID to whatever the selector matches at that position now: that is a
+    // different element, and acting on it would be a silent retarget.
     throw new CharlotteError(
       CharlotteErrorCode.ELEMENT_NOT_FOUND,
       `Element '${elementId}' not found on page.`,
-      `The selector '${domRegistration.selector}' that produced '${elementId}' no longer matches that element. Re-run charlotte_find with the selector to get a current ID.`,
+      `The element that '${elementId}' was issued for is no longer in the document (it was removed or replaced). Re-run charlotte_find with the selector '${domRegistration.selector}' to get a current ID.`,
     );
   }
 
@@ -305,46 +311,44 @@ function pruneStaleDomQueryIds(
 }
 
 /**
- * Re-resolve a selector-mode (`dom-`) element ID by re-running its originating
- * CSS selector against the live DOM. Returns the resolved element with a fresh
- * backend node ID, or null if the selector no longer matches that index.
+ * True while the node a selector-mode (`dom-`) ID was issued for is still
+ * attached to its document.
  *
- * Updates the durable registration so subsequent lookups stay cheap.
+ * A `dom-` ID used to be re-resolved by re-running its selector and taking the
+ * match at the position recorded when it was issued. A match inserted ahead of
+ * the original (a prepended row) or removed ahead of it then moved the ID to a
+ * different element while the original was still on the page, and the tool
+ * acted on the wrong element without an error (#322). The backend node ID is
+ * stable for the life of the node, so identity is checked on the node itself;
+ * the caller has already established that the document is the same one (#299).
  */
-async function reResolveDomQueryId(
+async function isDomQueryNodeConnected(
   deps: SessionContext,
-  elementId: string,
+  page: Page,
   registration: DomQueryRegistration,
-): Promise<ResolvedElement | null> {
-  const page = deps.pageManager.getActivePage();
-  const cdpSession = await page.createCDPSession();
+): Promise<boolean> {
+  const objectGroup = "charlotte-dom-id-check";
+  let cdpSession: CDPSession | undefined;
   try {
-    const { root } = await cdpSession.send("DOM.getDocument", { depth: 0 });
-    const { nodeIds } = await cdpSession.send("DOM.querySelectorAll", {
-      nodeId: root.nodeId,
-      selector: registration.selector,
+    cdpSession = await deps.cdpSessionManager.getSession(page);
+    // Throws when the node no longer exists at all (removed and collected).
+    const { object } = await cdpSession.send("DOM.resolveNode", {
+      backendNodeId: registration.backendDOMNodeId,
+      objectGroup,
     });
-
-    const nodeId = nodeIds[registration.matchIndex];
-    if (nodeId === undefined) {
-      return null;
-    }
-
-    const { node } = await cdpSession.send("DOM.describeNode", { nodeId });
-    const freshBackendNodeId = node.backendNodeId;
-
-    // Refresh the durable registration so the per-render maps and the stored
-    // backend node ID stay in sync after DOM mutations.
-    deps.elementIdGenerator.registerDomQueryId(elementId, {
-      ...registration,
-      backendDOMNodeId: freshBackendNodeId,
+    if (!object?.objectId) return false;
+    // A node can be removed from the document and still be alive because page
+    // script holds a reference to it, so ask the node itself.
+    const connectedResult = await cdpSession.send("Runtime.callFunctionOn", {
+      objectId: object.objectId,
+      functionDeclaration: "function() { return this.isConnected === true; }",
+      returnByValue: true,
     });
-
-    return { page, backendNodeId: freshBackendNodeId, frameId: registration.frameId };
+    return connectedResult.result?.value === true;
   } catch {
-    return null;
+    return false;
   } finally {
-    await cdpSession.detach();
+    await cdpSession?.send("Runtime.releaseObjectGroup", { objectGroup }).catch(() => {});
   }
 }
 

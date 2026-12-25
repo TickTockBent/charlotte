@@ -137,18 +137,15 @@ export async function findBySelector(
       for (const [indexInBatch, describedMatch] of describedMatches.entries()) {
         if (!describedMatch) continue;
 
-        // The raw querySelectorAll position is the index that
-        // reResolveDomQueryId later uses to re-query this element, so it must
-        // be recorded as-is — including positions occupied by nodes that could
-        // not be described. A separate "successful matches" counter would skew
-        // every later ID by one per skipped node (#220).
+        // The raw querySelectorAll position is part of the element's ID hash
+        // and is recorded as-is — including positions occupied by nodes that
+        // could not be described (#220).
         const rawMatchIndex = batchStart + indexInBatch;
         const { backendNodeId, tag, text, bounds } = describedMatch;
 
         // Generate a stable hash-based ID, then register it durably so it
-        // survives the renders that every interaction tool triggers. The
-        // originating selector + match index let resolveElement re-query a
-        // fresh backend node ID after the DOM mutates (issue #191).
+        // survives the renders that every interaction tool triggers (#191).
+        // resolveElement then resolves the ID through the registered node.
         const elementId = deps.elementIdGenerator.generateId(
           "dom_element",
           tag,
@@ -208,7 +205,7 @@ async function resolveReferenceBounds(
     referenceBounds = interactiveReference.bounds;
   } else {
     // Throws ELEMENT_NOT_FOUND (with a "Did you mean" suggestion) for unknown
-    // IDs; returns the re-resolved live node for registered dom- IDs.
+    // IDs; returns the live node for registered dom- IDs.
     const resolvedReference = await resolveElement(deps, referenceElementId);
     const session = await getSessionForElement(deps, resolvedReference);
     referenceBounds = await getLiveBounds(session, resolvedReference.backendNodeId);
@@ -362,7 +359,7 @@ const findTool = defineTool({
       .string()
       .optional()
       .describe(
-        "CSS selector to query the DOM directly. Returns elements that may not be in the accessibility tree. Results include durable Charlotte element IDs (dom-…) that remain valid across subsequent renders and interactions, and work with fill_form; they are re-resolved against the live DOM by re-running the selector. Cannot be combined with text, role, type, near or within. Inline results are limited to the first matches in document order (2000 by default); a truncation field reports the total.",
+        "CSS selector to query the DOM directly. Returns elements that may not be in the accessibility tree. Results include durable Charlotte element IDs (dom-…) that remain valid across subsequent renders and interactions, and work with fill_form. Each ID stands for the element it was issued for: it keeps working while that element is in the document, and fails with ELEMENT_NOT_FOUND once the element is removed or replaced (re-run the selector for a current ID). Cannot be combined with text, role, type, near or within. Inline results are limited to the first matches in document order (2000 by default); a truncation field reports the total.",
       ),
     output_file: z
       .string()

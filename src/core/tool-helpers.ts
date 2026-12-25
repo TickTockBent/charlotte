@@ -68,8 +68,6 @@ export async function ensureReady(
 
 export interface RenderOptions {
   detail?: DetailLevel;
-  selector?: string;
-  includeStyles?: boolean;
   /** Who triggered this render. Controls auto-snapshot behavior. */
   source?: "observe" | "action" | "internal";
   /** Force a snapshot regardless of auto_snapshot config. */
@@ -88,13 +86,7 @@ export async function renderActivePage(
   deps: SessionContext,
   options: RenderOptions = {},
 ): Promise<PageRepresentation> {
-  const {
-    detail = "summary",
-    selector,
-    includeStyles,
-    source = "internal",
-    forceSnapshot = false,
-  } = options;
+  const { detail = "summary", source = "internal", forceSnapshot = false } = options;
 
   const page = deps.pageManager.getActivePage();
 
@@ -130,11 +122,7 @@ export async function renderActivePage(
   // ID-map swap doesn't carry them over.
   pruneStaleDomQueryIds(deps);
 
-  const representation = await deps.rendererPipeline.render(page, {
-    detail,
-    selector,
-    includeStyles,
-  });
+  const representation = await deps.rendererPipeline.render(page, { detail });
 
   // Attach collected errors from page manager
   representation.errors = {
@@ -187,10 +175,11 @@ export async function resolveElement(
 ): Promise<ResolvedElement> {
   const page = deps.pageManager.getActivePage();
 
-  // Step 0: Selector-mode (dom-) IDs re-resolve against the live DOM. The
-  // stored backend node ID can go stale (DOM mutation, partial re-render), so
-  // re-run the originating selector to get a fresh node ID. This is also what
-  // keeps dom- IDs working after fill_form's pre-render (issue #191).
+  // Step 0: Selector-mode (dom-) IDs live in a durable registration, not in
+  // the per-render maps, which is what keeps them working across the renders
+  // every interaction tool triggers (#191). An ID stands for the node it was
+  // issued for: it resolves while that node is still in the document and
+  // fails once it is gone (#322).
   const domRegistration = deps.elementIdGenerator.getDomQueryRegistration(elementId);
   if (domRegistration && isStaleDomRegistration(deps, domRegistration)) {
     // The document the selector ran against has been replaced (#299). Never
@@ -216,15 +205,20 @@ export async function resolveElement(
     );
   }
   if (domRegistration) {
-    const reResolved = await reResolveDomQueryId(deps, elementId, domRegistration);
-    if (reResolved) {
-      return reResolved;
+    if (await isDomQueryNodeConnected(deps, page, domRegistration)) {
+      return {
+        page,
+        backendNodeId: domRegistration.backendDOMNodeId,
+        frameId: domRegistration.frameId,
+      };
     }
-    // Selector no longer matches — element is genuinely gone.
+    // The node the ID was issued for has left the document. Do not hand the
+    // ID to whatever the selector matches at that position now: that is a
+    // different element, and acting on it would be a silent retarget.
     throw new CharlotteError(
       CharlotteErrorCode.ELEMENT_NOT_FOUND,
       `Element '${elementId}' not found on page.`,
-      `The selector '${domRegistration.selector}' that produced '${elementId}' no longer matches that element. Re-run charlotte_find with the selector to get a current ID.`,
+      `The element that '${elementId}' was issued for is no longer in the document (it was removed or replaced). Re-run charlotte_find with the selector '${domRegistration.selector}' to get a current ID.`,
     );
   }
 
@@ -303,6 +297,26 @@ export function isElementIdOnActivePage(
 }
 
 /**
+ * True when the element an ID stands for is on the active page right now.
+ *
+ * For an accessibility-derived ID this is {@link isElementIdOnActivePage}: the
+ * caller renders first, and the fresh ID map says whether the element is there.
+ * A selector-mode (`dom-`) ID is different: its registration outlives renders
+ * and stays in the map after its element has been removed, so the map alone
+ * would report a removed element as present for the rest of the document's
+ * life. For those, ask the registered node itself.
+ */
+export async function isElementPresentOnActivePage(
+  deps: SessionContext,
+  elementId: string,
+): Promise<boolean> {
+  if (!isElementIdOnActivePage(deps, elementId)) return false;
+  const domRegistration = deps.elementIdGenerator.getDomQueryRegistration(elementId);
+  if (!domRegistration) return true;
+  return isDomQueryNodeConnected(deps, deps.pageManager.getActivePage(), domRegistration);
+}
+
+/**
  * Drop every dom- registration whose document has been replaced (#299). The
  * registrations are global to the session but each is stamped with the tab it
  * came from, so a navigation in a background tab only invalidates that tab's
@@ -317,47 +331,94 @@ function pruneStaleDomQueryIds(
 }
 
 /**
- * Re-resolve a selector-mode (`dom-`) element ID by re-running its originating
- * CSS selector against the live DOM. Returns the resolved element with a fresh
- * backend node ID, or null if the selector no longer matches that index.
+ * True while the node a selector-mode (`dom-`) ID was issued for is still
+ * attached to its document.
  *
- * Updates the durable registration so subsequent lookups stay cheap.
+ * A `dom-` ID used to be re-resolved by re-running its selector and taking the
+ * match at the position recorded when it was issued. A match inserted ahead of
+ * the original (a prepended row) or removed ahead of it then moved the ID to a
+ * different element while the original was still on the page, and the tool
+ * acted on the wrong element without an error (#322). The backend node ID is
+ * stable for the life of the node, so identity is checked on the node itself;
+ * the caller has already established that the document is the same one (#299).
  */
-async function reResolveDomQueryId(
+async function isDomQueryNodeConnected(
   deps: SessionContext,
-  elementId: string,
+  page: Page,
   registration: DomQueryRegistration,
-): Promise<ResolvedElement | null> {
-  const page = deps.pageManager.getActivePage();
-  const cdpSession = await page.createCDPSession();
+): Promise<boolean> {
+  return (await readDomQueryNodeState(deps, page, registration)) !== null;
+}
+
+/** What the page reports about the node a `dom-` ID was issued for. */
+export interface DomQueryNodeState {
+  /** Rendered with a non-empty box and not hidden by CSS. */
+  visible: boolean;
+  /** Not `:disabled` and not `aria-disabled="true"`. */
+  enabled: boolean;
+}
+
+/**
+ * Read the live state of the node a `dom-` ID was issued for, or null when the
+ * node is no longer attached to its document.
+ */
+async function readDomQueryNodeState(
+  deps: SessionContext,
+  page: Page,
+  registration: DomQueryRegistration,
+): Promise<DomQueryNodeState | null> {
+  const objectGroup = "charlotte-dom-id-check";
+  let cdpSession: CDPSession | undefined;
   try {
-    const { root } = await cdpSession.send("DOM.getDocument", { depth: 0 });
-    const { nodeIds } = await cdpSession.send("DOM.querySelectorAll", {
-      nodeId: root.nodeId,
-      selector: registration.selector,
+    cdpSession = await deps.cdpSessionManager.getSession(page);
+    // Throws when the node no longer exists at all (removed and collected).
+    const { object } = await cdpSession.send("DOM.resolveNode", {
+      backendNodeId: registration.backendDOMNodeId,
+      objectGroup,
     });
-
-    const nodeId = nodeIds[registration.matchIndex];
-    if (nodeId === undefined) {
-      return null;
-    }
-
-    const { node } = await cdpSession.send("DOM.describeNode", { nodeId });
-    const freshBackendNodeId = node.backendNodeId;
-
-    // Refresh the durable registration so the per-render maps and the stored
-    // backend node ID stay in sync after DOM mutations.
-    deps.elementIdGenerator.registerDomQueryId(elementId, {
-      ...registration,
-      backendDOMNodeId: freshBackendNodeId,
+    if (!object?.objectId) return null;
+    // A node can be removed from the document and still be alive because page
+    // script holds a reference to it, so ask the node itself.
+    const stateResult = await cdpSession.send("Runtime.callFunctionOn", {
+      objectId: object.objectId,
+      functionDeclaration: `function() {
+        if (this.isConnected !== true) return null;
+        var box = this.getBoundingClientRect();
+        var shownByCss = typeof this.checkVisibility === "function"
+          ? this.checkVisibility({ visibilityProperty: true })
+          : true;
+        return {
+          visible: shownByCss && box.width > 0 && box.height > 0,
+          enabled: !this.matches(":disabled") && this.getAttribute("aria-disabled") !== "true",
+        };
+      }`,
+      returnByValue: true,
     });
-
-    return { page, backendNodeId: freshBackendNodeId, frameId: registration.frameId };
+    const nodeState = stateResult.result?.value as DomQueryNodeState | null | undefined;
+    if (!nodeState) return null;
+    return { visible: nodeState.visible === true, enabled: nodeState.enabled === true };
   } catch {
     return null;
   } finally {
-    await cdpSession.detach();
+    await cdpSession?.send("Runtime.releaseObjectGroup", { objectGroup }).catch(() => {});
   }
+}
+
+/**
+ * Live state for a `dom-` ID on the active page.
+ *
+ * Returns `undefined` when the ID is not a selector-mode ID (the caller should
+ * use the rendered interactive list), and `null` when it is one but its
+ * element is not on the active page or has left the document.
+ */
+export async function readDomQueryElementState(
+  deps: SessionContext,
+  elementId: string,
+): Promise<DomQueryNodeState | null | undefined> {
+  const domRegistration = deps.elementIdGenerator.getDomQueryRegistration(elementId);
+  if (!domRegistration) return undefined;
+  if (!isElementIdOnActivePage(deps, elementId)) return null;
+  return readDomQueryNodeState(deps, deps.pageManager.getActivePage(), domRegistration);
 }
 
 /**
@@ -516,12 +577,6 @@ export function stripEmptyFields(representation: PageRepresentation): Record<str
 }
 
 /**
- * Byte ceiling used by {@link formatPageResponse} when the caller does not
- * supply config-driven limits. Mirrors {@link DEFAULT_OUTPUT_LIMITS.maxResponseBytes}.
- */
-const FALLBACK_MAX_RESPONSE_BYTES = 1_000_000;
-
-/**
  * Degrade an over-large serialized page response (#188).
  *
  * When the compact JSON exceeds `maxBytes`, we drop the heavy fields
@@ -554,7 +609,8 @@ function degradeOversizedResponse(
       reason: `Full response exceeded ${maxBytes} bytes and was replaced with this summary.`,
       suggestion:
         "Re-run with output_file to write the full page representation to disk, " +
-        "or use a narrower detail level / selector (e.g. charlotte_find for specific elements).",
+        "use a narrower detail level (minimal, or view: tree), " +
+        "or use charlotte_find to fetch specific elements.",
     },
   };
 
@@ -576,10 +632,28 @@ export interface FormatPageResponseOptions {
   extra?: Record<string, unknown>;
   /**
    * Byte ceiling before the response degrades to a compact summary (#188).
-   * Pass `deps.config.limits.maxResponseBytes`; defaults to
-   * {@link FALLBACK_MAX_RESPONSE_BYTES} when omitted.
+   * Pass `deps.config.limits.maxResponseBytes`. Required, so a tool cannot
+   * skip the operator's configured ceiling by leaving it out.
    */
-  maxResponseBytes?: number;
+  maxResponseBytes: number;
+}
+
+/**
+ * The stripped page representation, or its compact summary when the stripped
+ * form would serialize to more than `maxResponseBytes` (#188). For tools that
+ * embed the page inside a larger payload (e.g. the `page` field of
+ * `charlotte_wait_for`'s timeout error) instead of returning it at the top
+ * level through {@link formatPageResponse}.
+ */
+export function capPagePayload(
+  representation: PageRepresentation,
+  maxResponseBytes: number,
+): Record<string, unknown> {
+  const cleaned = stripEmptyFields(representation);
+  if (Buffer.byteLength(JSON.stringify(cleaned), "utf-8") > maxResponseBytes) {
+    return degradeOversizedResponse(cleaned, representation, maxResponseBytes);
+  }
+  return cleaned;
 }
 
 /**
@@ -592,11 +666,11 @@ export interface FormatPageResponseOptions {
  */
 export function formatPageResponse(
   representation: PageRepresentation,
-  options: FormatPageResponseOptions = {},
+  options: FormatPageResponseOptions,
 ): {
   content: Array<{ type: "text"; text: string }>;
 } {
-  const { extra, maxResponseBytes = FALLBACK_MAX_RESPONSE_BYTES } = options;
+  const { extra, maxResponseBytes } = options;
   const cleaned = stripEmptyFields(representation);
   const payload = { session_id: DEFAULT_SESSION_ID, ...(extra ?? {}), ...cleaned };
 

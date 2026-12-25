@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Selector ID List</title>
+</head>
+<body>
+  <main>
+    <h1>Inbox</h1>
+    <p>
+      <button id="add-top" type="button">Add item at top</button>
+      <button id="remove-first" type="button">Remove first item</button>
+      <button id="rebuild" type="button">Rebuild list</button>
+      <button id="mark-done" type="button">Mark Bravo done</button>
+      <button id="toggle-hide-alpha" type="button">Hide or show Alpha's button</button>
+      <button id="toggle-disable-alpha" type="button">Disable or enable Alpha's button</button>
+    </p>
+    <ul id="items"></ul>
+    <p>Last archived: <output id="last-archived">none</output></p>
+  </main>
+  <script>
+    // Every row has an identical "Archive" button, so nothing but the node
+    // itself tells one row's button from another's.
+    var itemsElement = document.getElementById("items");
+    var addedCount = 0;
+
+    function createRow(rowName) {
+      var row = document.createElement("li");
+      row.className = "pending";
+      row.dataset.row = rowName;
+      row.appendChild(document.createTextNode(rowName + " "));
+      var archiveButton = document.createElement("button");
+      archiveButton.type = "button";
+      archiveButton.textContent = "Archive";
+      archiveButton.addEventListener("click", function () {
+        document.getElementById("last-archived").textContent = rowName;
+      });
+      row.appendChild(archiveButton);
+      return row;
+    }
+
+    function buildList() {
+      itemsElement.replaceChildren(createRow("Alpha"), createRow("Bravo"), createRow("Charlie"));
+    }
+
+    document.getElementById("add-top").addEventListener("click", function () {
+      addedCount += 1;
+      itemsElement.prepend(createRow("New " + addedCount));
+    });
+    document.getElementById("remove-first").addEventListener("click", function () {
+      itemsElement.firstElementChild.remove();
+    });
+    document.getElementById("rebuild").addEventListener("click", buildList);
+    document.getElementById("mark-done").addEventListener("click", function () {
+      itemsElement.querySelector('[data-row="Bravo"]').className = "done";
+    });
+
+    document.getElementById("toggle-hide-alpha").addEventListener("click", function () {
+      var alphaButton = itemsElement.querySelector('[data-row="Alpha"] button');
+      alphaButton.style.display = alphaButton.style.display === "none" ? "" : "none";
+    });
+    document.getElementById("toggle-disable-alpha").addEventListener("click", function () {
+      var alphaButton = itemsElement.querySelector('[data-row="Alpha"] button');
+      alphaButton.disabled = !alphaButton.disabled;
+    });
+
+    buildList();
+  </script>
+</body>
+</html>

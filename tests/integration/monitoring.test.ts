@@ -216,6 +216,10 @@ describe("Monitoring integration", () => {
     });
 
     afterAll(async () => {
+      // Chrome keeps sockets to the server open (keep-alive, and speculative
+      // connections that never carry a request). close() waits for every
+      // socket to end, so without this the hook can sit until it times out.
+      httpServer.closeAllConnections();
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     });
 

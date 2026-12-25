@@ -14,9 +14,10 @@ import {
   renderActivePage,
   renderAfterAction,
   formatPageResponse,
-  stripEmptyFields,
+  capPagePayload,
   handleToolError,
-  isElementIdOnActivePage,
+  isElementPresentOnActivePage,
+  readDomQueryElementState,
 } from "./tool-helpers.js";
 
 // ─── charlotte_wait_for ───
@@ -97,7 +98,7 @@ const waitForTool = defineTool({
               text: JSON.stringify({
                 session_id: DEFAULT_SESSION_ID,
                 ...timeoutError.toResponse(),
-                page: stripEmptyFields(representation),
+                page: capPagePayload(representation, deps.config.limits.maxResponseBytes),
               }),
             },
           ],
@@ -106,7 +107,9 @@ const waitForTool = defineTool({
       }
 
       const representation = await renderAfterAction(deps);
-      return formatPageResponse(representation);
+      return formatPageResponse(representation, {
+        maxResponseBytes: deps.config.limits.maxResponseBytes,
+      });
     } catch (error: unknown) {
       return handleToolError(error);
     }
@@ -254,14 +257,15 @@ async function checkElementCondition(
       // that appeared after the last render — guaranteed timeout (#193).
       await renderActivePage(deps, { detail: "minimal" });
       // A dom- ID from another tab stays in the shared ID map; it is not on
-      // the active page, so it does not count as existing here (#299).
-      return isElementIdOnActivePage(deps, elementId);
+      // the active page, so it does not count as existing here (#299). Nor
+      // does a dom- ID whose element has been removed from the document.
+      return isElementPresentOnActivePage(deps, elementId);
     }
     case "removed": {
       // Always re-render before declaring the element gone, so a stale ID in the map
       // doesn't produce a false positive (#193).
       await renderActivePage(deps, { detail: "minimal" });
-      return !isElementIdOnActivePage(deps, elementId);
+      return !(await isElementPresentOnActivePage(deps, elementId));
     }
     case "visible":
     case "hidden":
@@ -269,6 +273,28 @@ async function checkElementCondition(
     case "disabled": {
       // Re-render to get fresh state
       const representation = await renderActivePage(deps, { detail: "minimal" });
+
+      // A dom- ID (charlotte_find selector mode) never appears in the
+      // interactive list, so its state is read from the element itself.
+      // Deciding it from the list made "hidden" and "disabled" true at once
+      // and "visible" and "enabled" never true.
+      const domElementState = await readDomQueryElementState(deps, elementId);
+      if (domElementState !== undefined) {
+        if (domElementState === null) {
+          return targetState === "hidden" || targetState === "disabled";
+        }
+        switch (targetState) {
+          case "visible":
+            return domElementState.visible;
+          case "hidden":
+            return !domElementState.visible;
+          case "enabled":
+            return domElementState.enabled;
+          case "disabled":
+            return !domElementState.enabled;
+        }
+      }
+
       const element = representation.interactive.find((el) => el.id === elementId);
       if (!element) {
         // Element doesn't exist — "hidden" and "disabled" are satisfied, others not

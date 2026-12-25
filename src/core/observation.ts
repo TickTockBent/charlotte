@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Page } from "puppeteer";
+import type { CDPSession, Page } from "puppeteer";
 import { logger } from "../utils/logger.js";
 import { CharlotteError, CharlotteErrorCode } from "../types/errors.js";
 import { diffRepresentations } from "../state/differ.js";
@@ -35,9 +35,62 @@ interface DOMElementResult {
   bounds: Bounds | null;
 }
 
+/** How many matches are described at once (CDP calls are pipelined per node). */
+const SELECTOR_MATCH_BATCH_SIZE = 50;
+
+/** Remote objects created while reading match text are released as a group. */
+const SELECTOR_OBJECT_GROUP = "charlotte-find-by-selector";
+
+/** Result of {@link findBySelector}. */
+export interface SelectorMatches {
+  elements: DOMElementResult[];
+  /** How many nodes the selector matched, before `maxMatches` was applied. */
+  totalMatches: number;
+}
+
+/** What one match needs from the browser; null when the node can't be described. */
+async function describeSelectorMatch(
+  cdpSession: CDPSession,
+  nodeId: number,
+): Promise<{ backendNodeId: number; tag: string; text: string; bounds: Bounds | null } | null> {
+  // The three lookups are independent, so they are sent together instead of
+  // one after another.
+  const [describeOutcome, textOutcome, boxModelOutcome] = await Promise.allSettled([
+    cdpSession.send("DOM.describeNode", { nodeId }),
+    cdpSession
+      .send("DOM.resolveNode", { nodeId, objectGroup: SELECTOR_OBJECT_GROUP })
+      .then(async ({ object }) => {
+        if (!object?.objectId) return "";
+        const textResult = await cdpSession.send("Runtime.callFunctionOn", {
+          objectId: object.objectId,
+          functionDeclaration: `function() { return (this.textContent || '').trim().substring(0, 100); }`,
+          returnByValue: true,
+        });
+        return (textResult.result?.value as string) ?? "";
+      }),
+    cdpSession.send("DOM.getBoxModel", { nodeId }),
+  ]);
+
+  // Skip nodes that can't be described (e.g. pseudo-elements, or a node
+  // removed since the query ran).
+  if (describeOutcome.status === "rejected" || textOutcome.status === "rejected") return null;
+
+  // A hidden or zero-sized element has no box model — leave bounds as null.
+  const boxModel = boxModelOutcome.status === "fulfilled" ? boxModelOutcome.value.model : null;
+  return {
+    backendNodeId: describeOutcome.value.node.backendNodeId,
+    tag: describeOutcome.value.node.nodeName.toLowerCase(),
+    text: textOutcome.value,
+    bounds: boxModel ? boundsFromContentQuad(boxModel.content) : null,
+  };
+}
+
 /**
  * Query the DOM by CSS selector and register matched elements with
  * the ElementIdGenerator so their IDs work with interaction tools.
+ *
+ * At most `maxMatches` matches (in document order) are described and
+ * registered; `totalMatches` reports how many the selector matched in all.
  *
  * Exported for unit testing of the match-index bookkeeping (#220).
  */
@@ -45,7 +98,8 @@ export async function findBySelector(
   page: Page,
   deps: SessionContext,
   selector: string,
-): Promise<DOMElementResult[]> {
+  maxMatches: number = Number.POSITIVE_INFINITY,
+): Promise<SelectorMatches> {
   // Read the document identity before querying, so a navigation that commits
   // mid-query leaves the registrations stamped with the older document and
   // therefore stale, never the reverse (#299).
@@ -61,42 +115,35 @@ export async function findBySelector(
       selector,
     });
 
-    const results: DOMElementResult[] = [];
+    const elements: DOMElementResult[] = [];
+    const nodeIdsToDescribe = nodeIds.slice(0, maxMatches);
 
-    // The raw querySelectorAll position is the index that reResolveDomQueryId
-    // later uses to re-query this element, so it must be recorded as-is —
-    // including positions occupied by nodes that fail describeNode below.
-    // A separate "successful matches" counter would skew every later ID by
-    // one per skipped node (#220).
-    for (const [rawMatchIndex, nodeId] of nodeIds.entries()) {
-      try {
-        // Get node details including backendNodeId
-        const { node } = await cdpSession.send("DOM.describeNode", { nodeId });
-        const backendNodeId = node.backendNodeId;
-        const tag = node.nodeName.toLowerCase();
+    // Describe the matches a batch at a time. Each batch's CDP calls are
+    // pipelined; the results are then registered in document order, so IDs do
+    // not depend on which response arrived first.
+    for (
+      let batchStart = 0;
+      batchStart < nodeIdsToDescribe.length;
+      batchStart += SELECTOR_MATCH_BATCH_SIZE
+    ) {
+      const batchNodeIds = nodeIdsToDescribe.slice(
+        batchStart,
+        batchStart + SELECTOR_MATCH_BATCH_SIZE,
+      );
+      const describedMatches = await Promise.all(
+        batchNodeIds.map((nodeId) => describeSelectorMatch(cdpSession, nodeId)),
+      );
 
-        // Get text content via Runtime
-        const { object } = await cdpSession.send("DOM.resolveNode", { nodeId });
-        let textContent = "";
-        if (object?.objectId) {
-          const textResult = await cdpSession.send("Runtime.callFunctionOn", {
-            objectId: object.objectId,
-            functionDeclaration: `function() { return (this.textContent || '').trim().substring(0, 100); }`,
-            returnByValue: true,
-          });
-          textContent = (textResult.result?.value as string) ?? "";
-        }
+      for (const [indexInBatch, describedMatch] of describedMatches.entries()) {
+        if (!describedMatch) continue;
 
-        // Get bounds via box model
-        let bounds: Bounds | null = null;
-        try {
-          const { model } = await cdpSession.send("DOM.getBoxModel", { backendNodeId });
-          if (model) {
-            bounds = boundsFromContentQuad(model.content);
-          }
-        } catch {
-          // Element may be hidden or zero-sized — leave bounds as null
-        }
+        // The raw querySelectorAll position is the index that
+        // reResolveDomQueryId later uses to re-query this element, so it must
+        // be recorded as-is — including positions occupied by nodes that could
+        // not be described. A separate "successful matches" counter would skew
+        // every later ID by one per skipped node (#220).
+        const rawMatchIndex = batchStart + indexInBatch;
+        const { backendNodeId, tag, text, bounds } = describedMatch;
 
         // Generate a stable hash-based ID, then register it durably so it
         // survives the renders that every interaction tool triggers. The
@@ -105,7 +152,7 @@ export async function findBySelector(
         const elementId = deps.elementIdGenerator.generateId(
           "dom_element",
           tag,
-          textContent.substring(0, 50),
+          text.substring(0, 50),
           {
             nearestLandmarkRole: null,
             nearestLandmarkLabel: null,
@@ -123,21 +170,17 @@ export async function findBySelector(
           documentKey,
         });
 
-        results.push({
-          id: elementId,
-          tag,
-          text: textContent,
-          bounds,
-        });
-      } catch {
-        // Skip nodes that can't be described (e.g. pseudo-elements)
-        continue;
+        elements.push({ id: elementId, tag, text, bounds });
       }
     }
 
-    return results;
+    return { elements, totalMatches: nodeIds.length };
   } finally {
-    await cdpSession.detach();
+    // Let the page garbage-collect the objects resolved for text extraction.
+    await cdpSession
+      .send("Runtime.releaseObjectGroup", { objectGroup: SELECTOR_OBJECT_GROUP })
+      .catch(() => {});
+    await cdpSession.detach().catch(() => {});
   }
 }
 
@@ -326,7 +369,7 @@ const findTool = defineTool({
       .string()
       .optional()
       .describe(
-        "CSS selector to query the DOM directly. Returns elements that may not be in the accessibility tree. Results include durable Charlotte element IDs (dom-…) that remain valid across subsequent renders and interactions, and work with fill_form; they are re-resolved against the live DOM by re-running the selector.",
+        "CSS selector to query the DOM directly. Returns elements that may not be in the accessibility tree. Results include durable Charlotte element IDs (dom-…) that remain valid across subsequent renders and interactions, and work with fill_form; they are re-resolved against the live DOM by re-running the selector. Cannot be combined with text, role, type, near or within. Inline results are limited to the first matches in document order (2000 by default); a truncation field reports the total.",
       ),
     output_file: z
       .string()
@@ -342,20 +385,76 @@ const findTool = defineTool({
 
       // CSS selector mode: query DOM directly, bypass accessibility tree
       if (selector) {
+        // The other filters work on the accessibility tree's interactive
+        // elements; selector matches are plain DOM nodes with no role or type.
+        // Refuse the combination instead of silently dropping the filters.
+        const filtersIgnoredInSelectorMode = Object.entries({ text, role, type, near, within })
+          .filter(([, filterValue]) => filterValue !== undefined && filterValue !== "")
+          .map(([filterName]) => filterName);
+        if (filtersIgnoredInSelectorMode.length > 0) {
+          throw new CharlotteError(
+            CharlotteErrorCode.INVALID_ARGUMENT,
+            `selector cannot be combined with ${filtersIgnoredInSelectorMode.join(", ")}: ` +
+              "those filters apply to accessibility-tree elements, not to CSS selector matches.",
+            "Narrow the CSS selector itself (attribute selectors, :has(), :nth-of-type(), " +
+              "a descendant selector for 'within'), or drop selector to use the other filters.",
+          );
+        }
+
         const page = deps.pageManager.getActivePage();
-        const domElements = await findBySelector(page, deps, selector);
+        // Inline results are capped like the interactive list is. A caller who
+        // asks for a file wants every match, so nothing is capped there.
+        const maxSelectorMatches = output_file
+          ? Number.POSITIVE_INFINITY
+          : deps.config.limits.maxInteractiveElements;
+        const { elements: domElements, totalMatches } = await findBySelector(
+          page,
+          deps,
+          selector,
+          maxSelectorMatches,
+        );
+        const truncation =
+          totalMatches > maxSelectorMatches
+            ? {
+                total: totalMatches,
+                returned: domElements.length,
+                suggestion:
+                  `The selector matched ${totalMatches} elements; only the first ${maxSelectorMatches} ` +
+                  "(in document order) were returned and given IDs. Use a narrower selector.",
+              }
+            : undefined;
+
         if (output_file) {
           const resolvedPath = await resolveOutputPath(output_file, deps.config);
           return await writeOutputFile(resolvedPath, JSON.stringify(domElements, null, 2));
         }
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: JSON.stringify({ session_id: DEFAULT_SESSION_ID, elements: domElements }),
-            },
-          ],
-        };
+
+        const responseText = JSON.stringify({
+          session_id: DEFAULT_SESSION_ID,
+          elements: domElements,
+          ...(truncation ? { truncation } : {}),
+        });
+        const maxResponseBytes = deps.config.limits.maxResponseBytes;
+        if (Buffer.byteLength(responseText, "utf-8") > maxResponseBytes) {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: JSON.stringify({
+                  session_id: DEFAULT_SESSION_ID,
+                  elements_count: domElements.length,
+                  ...(truncation ? { truncation } : {}),
+                  response_truncated: {
+                    reason: `Full response exceeded ${maxResponseBytes} bytes and was replaced with this summary.`,
+                    suggestion:
+                      "Use a narrower selector, or re-run with output_file to write every match to disk.",
+                  },
+                }),
+              },
+            ],
+          };
+        }
+        return { content: [{ type: "text" as const, text: responseText }] };
       }
 
       // Render the page to get current elements

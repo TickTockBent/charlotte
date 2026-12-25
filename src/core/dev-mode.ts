@@ -187,7 +187,9 @@ const devInjectTool = defineTool({
       await new Promise((resolve) => setTimeout(resolve, 50));
 
       const representation = await renderAfterAction(deps);
-      return formatPageResponse(representation);
+      return formatPageResponse(representation, {
+        maxResponseBytes: deps.config.limits.maxResponseBytes,
+      });
     } catch (error: unknown) {
       return handleToolError(error);
     }

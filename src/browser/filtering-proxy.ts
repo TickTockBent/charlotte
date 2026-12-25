@@ -42,6 +42,63 @@ import {
 /** How long a host's resolve-and-classify result is cached. */
 const DNS_CACHE_TTL_MS = 5_000;
 
+/**
+ * Most hosts whose classification is cached at once. A page hits few hosts
+ * many times, so this is far above normal use; it exists so a long-lived
+ * server, or a page that requests an endless series of hostnames, cannot grow
+ * the cache without limit.
+ */
+const DNS_CACHE_MAX_ENTRIES = 1_000;
+
+/**
+ * A small time-to-live cache with a hard size limit.
+ *
+ * Expired entries are dropped when they are read and swept when the cache is
+ * full; if it is still full after the sweep, the oldest entry is evicted.
+ * Evicting early is always safe here: the next request for that host is
+ * simply resolved and classified again.
+ */
+export class BoundedTtlCache<Value> {
+  private readonly entries = new Map<string, { value: Value; expiresAt: number }>();
+
+  constructor(
+    private readonly maxEntries: number,
+    private readonly ttlMs: number,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  get(key: string): Value | undefined {
+    const entry = this.entries.get(key);
+    if (!entry) return undefined;
+    if (entry.expiresAt <= this.now()) {
+      this.entries.delete(key);
+      return undefined;
+    }
+    return entry.value;
+  }
+
+  set(key: string, value: Value): void {
+    const currentTime = this.now();
+    // Re-insert so the Map's iteration order is oldest-written first.
+    this.entries.delete(key);
+    if (this.entries.size >= this.maxEntries) {
+      for (const [cachedKey, entry] of this.entries) {
+        if (entry.expiresAt <= currentTime) this.entries.delete(cachedKey);
+      }
+    }
+    while (this.entries.size >= this.maxEntries) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.entries.delete(oldestKey);
+    }
+    this.entries.set(key, { value, expiresAt: currentTime + this.ttlMs });
+  }
+}
+
 export interface FilteringProxyOptions {
   /** CIDR carve-outs from the default deny-set (config allowPrivateNetworks). */
   allowlist: string[];
@@ -61,22 +118,25 @@ export interface FilteringProxyHandle {
   close(): Promise<void>;
 }
 
-/** Bracket an IPv6 literal for use as a URL/`http.request` host. */
-function bracketIfIPv6(ip: string): string {
-  return ip.includes(":") ? `[${ip}]` : ip;
-}
-
-/** Split a `CONNECT` authority (`host:port` or `[::1]:443`) into host + port. */
-function splitAuthority(authority: string): { host: string; port: number } {
+/**
+ * Split a `CONNECT` authority (`host:port` or `[::1]:443`) into host + port.
+ * Returns null for a malformed authority: an empty host, or a bracketed IPv6
+ * literal with no closing bracket or with anything but `:port` after it.
+ */
+export function splitAuthority(authority: string): { host: string; port: number } | null {
   if (authority.startsWith("[")) {
-    const end = authority.indexOf("]");
-    const host = authority.slice(1, end);
-    const portStr = authority.slice(end + 2); // skip "]:"
-    return { host, port: Number(portStr) || 443 };
+    const closingBracketIndex = authority.indexOf("]");
+    if (closingBracketIndex === -1) return null;
+    const host = authority.slice(1, closingBracketIndex);
+    const afterBracket = authority.slice(closingBracketIndex + 1);
+    if (host === "" || (afterBracket !== "" && !afterBracket.startsWith(":"))) return null;
+    return { host, port: Number(afterBracket.slice(1)) || 443 };
   }
-  const idx = authority.lastIndexOf(":");
-  if (idx === -1) return { host: authority, port: 443 };
-  return { host: authority.slice(0, idx), port: Number(authority.slice(idx + 1)) || 443 };
+  const lastColonIndex = authority.lastIndexOf(":");
+  const host = lastColonIndex === -1 ? authority : authority.slice(0, lastColonIndex);
+  if (host === "") return null;
+  const port = lastColonIndex === -1 ? 443 : Number(authority.slice(lastColonIndex + 1)) || 443;
+  return { host, port };
 }
 
 /**
@@ -96,6 +156,17 @@ const HOP_BY_HOP = new Set([
 ]);
 
 /**
+ * Headers addressed to the proxy itself. The ws:// upgrade path replays the
+ * client's handshake verbatim (it needs the `Connection`/`Upgrade` pair), so
+ * only these are removed there.
+ */
+const PROXY_ONLY_HEADERS = new Set([
+  "proxy-connection",
+  "proxy-authenticate",
+  "proxy-authorization",
+]);
+
+/**
  * Start the loopback filtering proxy. Resolves once it is listening, so the
  * caller can safely add the `--proxy-server` flag and launch Chromium.
  */
@@ -105,13 +176,12 @@ export async function startFilteringProxy(
   const { allowlist, onDeny, logger, lookupAll } = opts;
 
   // Short-TTL classification cache: a page hits few hosts many times.
-  const dnsCache = new Map<string, { value: HostClassification; expiresAt: number }>();
+  const dnsCache = new BoundedTtlCache<HostClassification>(DNS_CACHE_MAX_ENTRIES, DNS_CACHE_TTL_MS);
   async function classify(host: string): Promise<HostClassification> {
-    const now = Date.now();
     const cached = dnsCache.get(host);
-    if (cached && cached.expiresAt > now) return cached.value;
+    if (cached) return cached;
     const value = await resolveAndClassifyHost(host, allowlist, lookupAll);
-    dnsCache.set(host, { value, expiresAt: now + DNS_CACHE_TTL_MS });
+    dnsCache.set(host, value);
     return value;
   }
 
@@ -164,7 +234,10 @@ export async function startFilteringProxy(
       }
       const upstream = http.request(
         {
-          host: bracketIfIPv6(vettedIp),
+          // A bare address, never bracketed: `host` goes to net.connect and
+          // dns.lookup, not through a URL parser, and "[::1]" fails there
+          // with ENOTFOUND.
+          host: vettedIp,
           port: Number(target.port) || 80,
           path: `${target.pathname}${target.search}`,
           method: req.method,
@@ -177,8 +250,15 @@ export async function startFilteringProxy(
       );
       upstream.on("error", (error) => {
         logger.debug("filtering proxy: upstream HTTP error", { url: req.url, error });
+        if (res.destroyed) return;
         if (!res.headersSent) res.writeHead(502, { "content-type": "text/plain" });
         res.end("charlotte-proxy: upstream error");
+      });
+      // The client went away before the response was complete (navigation
+      // aborted, tab closed): stop the upstream request instead of letting it
+      // run on with nobody to read it.
+      res.on("close", () => {
+        if (!res.writableFinished) upstream.destroy();
       });
       req.pipe(upstream);
     })().catch((error) => {
@@ -193,7 +273,13 @@ export async function startFilteringProxy(
     track(clientSocket);
     clientSocket.on("error", () => clientSocket.destroy());
     void (async () => {
-      const { host, port } = splitAuthority(req.url ?? "");
+      const authority = splitAuthority(req.url ?? "");
+      if (!authority) {
+        clientSocket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
+        clientSocket.destroy();
+        return;
+      }
+      const { host, port } = authority;
       const classification = await classify(host);
       if (classification.denied) {
         recordDeny(`https://${req.url}`, classification);
@@ -240,10 +326,12 @@ export async function startFilteringProxy(
       const upstream = net.connect(Number(target.port) || 80, vettedIp, () => {
         // Replay the upgrade handshake in origin-form to the pinned IP. Headers
         // (incl. the original Host and the Upgrade/Connection pair) are preserved
-        // verbatim from rawHeaders so the WebSocket handshake still validates.
+        // verbatim from rawHeaders so the WebSocket handshake still validates;
+        // only the headers meant for this proxy are left out.
         const requestLine = `${req.method} ${target.pathname}${target.search} HTTP/1.1\r\n`;
         let headerBlock = "";
         for (let i = 0; i < req.rawHeaders.length; i += 2) {
+          if (PROXY_ONLY_HEADERS.has(req.rawHeaders[i].toLowerCase())) continue;
           headerBlock += `${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`;
         }
         upstream.write(requestLine + headerBlock + "\r\n");

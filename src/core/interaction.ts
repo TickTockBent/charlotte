@@ -420,7 +420,9 @@ const submitTool = defineTool({
       }
 
       const updatedRepresentation = await renderAfterAction(deps);
-      return formatPageResponse(updatedRepresentation);
+      return formatPageResponse(updatedRepresentation, {
+        maxResponseBytes: deps.config.limits.maxResponseBytes,
+      });
     } catch (error: unknown) {
       return handleToolError(error);
     }
@@ -933,7 +935,9 @@ const fillFormTool = defineTool({
 
       // Single render after all fields are filled
       const result = await renderAfterAction(deps);
-      return formatPageResponse(result);
+      return formatPageResponse(result, {
+        maxResponseBytes: deps.config.limits.maxResponseBytes,
+      });
     } catch (error: unknown) {
       return handleToolError(error);
     }

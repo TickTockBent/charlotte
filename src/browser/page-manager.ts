@@ -758,16 +758,17 @@ export class PageManager {
   }
 
   clearErrors(): void {
+    // Cleared per navigation so a NAVIGATION_BLOCKED raised for one navigation
+    // can never be attributed to a later one (D14). Session-level, independent
+    // of the active tab, since the browser-level guard covers every target, so
+    // it is reset before the active-tab guard below.
+    this.lastNavigationBlock = null;
     if (!this.activeTabId) return;
     const managedPage = this.pages.get(this.activeTabId);
     if (managedPage) {
       managedPage.consoleMessages = [];
       managedPage.networkRequests = [];
     }
-    // Cleared per navigation so a NAVIGATION_BLOCKED raised for one navigation
-    // can never be attributed to a later one (D14). Session-level, independent
-    // of the active tab, since the browser-level guard covers every target.
-    this.lastNavigationBlock = null;
   }
 
   /**

@@ -428,31 +428,90 @@ export class Auditor {
         },
       });
 
+      // Deliberately written without helper functions: this callback is
+      // serialized into the page, and a build that preserves function names
+      // would wrap nested helpers in a runtime helper the page doesn't have.
+      const rgbPattern =
+        /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:\s*[,/]\s*([\d.]+)(%?))?\s*\)$/;
+      const nonRenderedTags = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
+
       let count = 0;
       while (walker.nextNode() && count < maxElements) {
         const textNode = walker.currentNode;
         const parentElement = textNode.parentElement;
         if (!parentElement) continue;
+        if (nonRenderedTags.has(parentElement.tagName.toUpperCase())) continue;
+        // SVG text is painted with `fill`, over whatever shapes lie behind it,
+        // so neither side of the ratio can be read from CSS color/background.
+        if (parentElement.namespaceURI === "http://www.w3.org/2000/svg") continue;
+        // Text that is not rendered (display: none and the like) has no contrast to check.
+        if (parentElement.getClientRects().length === 0) continue;
 
         const computedStyle = window.getComputedStyle(parentElement);
-        const color = computedStyle.color;
-        const backgroundColor = computedStyle.backgroundColor;
 
-        // Skip transparent backgrounds (they inherit from parent)
-        if (backgroundColor === "rgba(0, 0, 0, 0)" || backgroundColor === "transparent") {
-          continue;
+        // The background the text is actually drawn on. Most text elements
+        // (paragraphs, spans, headings) have a transparent background of their
+        // own and show an ancestor's, so walk up collecting background layers
+        // until an opaque one, then composite them over the white canvas.
+        // A background image or an unparseable color anywhere on the way means
+        // the real backdrop is unknown, so the element is skipped rather than
+        // reported against a guess.
+        const backgroundLayers: Array<[number, number, number, number]> = [];
+        let backdropIsKnown = true;
+        for (
+          let ancestor: Element | null = parentElement;
+          ancestor;
+          ancestor = ancestor.parentElement
+        ) {
+          const ancestorStyle = window.getComputedStyle(ancestor);
+          if (ancestorStyle.backgroundImage !== "none") {
+            backdropIsKnown = false;
+            break;
+          }
+          const colorMatch = rgbPattern.exec(ancestorStyle.backgroundColor);
+          if (!colorMatch) {
+            backdropIsKnown = false;
+            break;
+          }
+          let alpha = 1;
+          if (colorMatch[4] !== undefined) {
+            alpha = parseFloat(colorMatch[4]) / (colorMatch[5] === "%" ? 100 : 1);
+          }
+          if (alpha <= 0) continue;
+          backgroundLayers.push([
+            parseFloat(colorMatch[1]),
+            parseFloat(colorMatch[2]),
+            parseFloat(colorMatch[3]),
+            Math.min(alpha, 1),
+          ]);
+          if (alpha >= 1) break;
         }
+        if (!backdropIsKnown) continue;
+
+        let red = 255;
+        let green = 255;
+        let blue = 255;
+        for (let layerIndex = backgroundLayers.length - 1; layerIndex >= 0; layerIndex--) {
+          const [layerRed, layerGreen, layerBlue, layerAlpha] = backgroundLayers[layerIndex];
+          red = layerRed * layerAlpha + red * (1 - layerAlpha);
+          green = layerGreen * layerAlpha + green * (1 - layerAlpha);
+          blue = layerBlue * layerAlpha + blue * (1 - layerAlpha);
+        }
+
+        // SVG elements expose className as an SVGAnimatedString, not a string,
+        // so read the attribute.
+        const classNames = (parentElement.getAttribute("class") ?? "").split(/\s+/).filter(Boolean);
 
         elements.push({
           text: (textNode.textContent?.trim() ?? "").substring(0, 50),
-          color,
-          backgroundColor,
+          color: computedStyle.color,
+          backgroundColor: `rgb(${Math.round(red)}, ${Math.round(green)}, ${Math.round(blue)})`,
           fontSize: computedStyle.fontSize,
           fontWeight: computedStyle.fontWeight,
           selector:
             parentElement.tagName.toLowerCase() +
             (parentElement.id ? `#${parentElement.id}` : "") +
-            (parentElement.className ? `.${parentElement.className.split(" ").join(".")}` : ""),
+            (classNames.length > 0 ? `.${classNames.join(".")}` : ""),
         });
         count++;
       }

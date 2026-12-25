@@ -17,6 +17,7 @@ import {
   stripEmptyFields,
   handleToolError,
   isElementPresentOnActivePage,
+  readDomQueryElementState,
 } from "./tool-helpers.js";
 
 // ─── charlotte_wait_for ───
@@ -270,6 +271,28 @@ async function checkElementCondition(
     case "disabled": {
       // Re-render to get fresh state
       const representation = await renderActivePage(deps, { detail: "minimal" });
+
+      // A dom- ID (charlotte_find selector mode) never appears in the
+      // interactive list, so its state is read from the element itself.
+      // Deciding it from the list made "hidden" and "disabled" true at once
+      // and "visible" and "enabled" never true.
+      const domElementState = await readDomQueryElementState(deps, elementId);
+      if (domElementState !== undefined) {
+        if (domElementState === null) {
+          return targetState === "hidden" || targetState === "disabled";
+        }
+        switch (targetState) {
+          case "visible":
+            return domElementState.visible;
+          case "hidden":
+            return !domElementState.visible;
+          case "enabled":
+            return domElementState.enabled;
+          case "disabled":
+            return !domElementState.enabled;
+        }
+      }
+
       const element = representation.interactive.find((el) => el.id === elementId);
       if (!element) {
         // Element doesn't exist — "hidden" and "disabled" are satisfied, others not

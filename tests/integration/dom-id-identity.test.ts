@@ -194,6 +194,61 @@ describe("selector-mode element IDs keep pointing at their element (#322)", () =
       expect(waitResult.isError).toBeFalsy();
     });
 
+    // The other four states used to be read from the rendered interactive
+    // list, where a dom- ID never appears: "hidden" and "disabled" came true
+    // at once for any element, "visible" and "enabled" never did.
+    async function waitForState(elementId: string, state: string, timeout: number) {
+      return harness.callTool("charlotte_wait_for", { element_id: elementId, state, timeout });
+    }
+
+    it("states 'visible' and 'enabled' resolve for a shown, enabled element", async () => {
+      const [alphaButtonId] = await findArchiveButtonIds();
+
+      expect((await waitForState(alphaButtonId, "visible", 2000)).isError).toBeFalsy();
+      expect((await waitForState(alphaButtonId, "enabled", 2000)).isError).toBeFalsy();
+    });
+
+    it("states 'hidden' and 'disabled' time out for a shown, enabled element", async () => {
+      const [alphaButtonId] = await findArchiveButtonIds();
+
+      for (const state of ["hidden", "disabled"]) {
+        const waitResult = await waitForState(alphaButtonId, state, 400);
+        expect(waitResult.isError, state).toBe(true);
+        expect(parseToolJson<ErrorPayload>(waitResult).error.code).toBe("TIMEOUT");
+      }
+    });
+
+    it("follows the element when it is hidden and shown again", async () => {
+      const [alphaButtonId] = await findArchiveButtonIds();
+      await clickPageButton("toggle-hide-alpha");
+
+      expect((await waitForState(alphaButtonId, "hidden", 2000)).isError).toBeFalsy();
+      expect((await waitForState(alphaButtonId, "visible", 400)).isError).toBe(true);
+
+      await clickPageButton("toggle-hide-alpha");
+      expect((await waitForState(alphaButtonId, "visible", 2000)).isError).toBeFalsy();
+    });
+
+    it("follows the element when it is disabled and enabled again", async () => {
+      const [alphaButtonId] = await findArchiveButtonIds();
+      await clickPageButton("toggle-disable-alpha");
+
+      expect((await waitForState(alphaButtonId, "disabled", 2000)).isError).toBeFalsy();
+      expect((await waitForState(alphaButtonId, "enabled", 400)).isError).toBe(true);
+
+      await clickPageButton("toggle-disable-alpha");
+      expect((await waitForState(alphaButtonId, "enabled", 2000)).isError).toBeFalsy();
+    });
+
+    it("treats a removed element as hidden and disabled, not visible or enabled", async () => {
+      const [alphaButtonId] = await findArchiveButtonIds();
+      await clickPageButton("remove-first");
+
+      expect((await waitForState(alphaButtonId, "hidden", 2000)).isError).toBeFalsy();
+      expect((await waitForState(alphaButtonId, "disabled", 2000)).isError).toBeFalsy();
+      expect((await waitForState(alphaButtonId, "visible", 400)).isError).toBe(true);
+    });
+
     it("state 'exists' times out for an element that has been removed", async () => {
       const [alphaButtonId] = await findArchiveButtonIds();
       await clickPageButton("remove-first");

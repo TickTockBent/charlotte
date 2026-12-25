@@ -12,6 +12,8 @@
       <button id="remove-first" type="button">Remove first item</button>
       <button id="rebuild" type="button">Rebuild list</button>
       <button id="mark-done" type="button">Mark Bravo done</button>
+      <button id="toggle-hide-alpha" type="button">Hide or show Alpha's button</button>
+      <button id="toggle-disable-alpha" type="button">Disable or enable Alpha's button</button>
     </p>
     <ul id="items"></ul>
     <p>Last archived: <output id="last-archived">none</output></p>
@@ -51,6 +53,15 @@
     document.getElementById("rebuild").addEventListener("click", buildList);
     document.getElementById("mark-done").addEventListener("click", function () {
       itemsElement.querySelector('[data-row="Bravo"]').className = "done";
+    });
+
+    document.getElementById("toggle-hide-alpha").addEventListener("click", function () {
+      var alphaButton = itemsElement.querySelector('[data-row="Alpha"] button');
+      alphaButton.style.display = alphaButton.style.display === "none" ? "" : "none";
+    });
+    document.getElementById("toggle-disable-alpha").addEventListener("click", function () {
+      var alphaButton = itemsElement.querySelector('[data-row="Alpha"] button');
+      alphaButton.disabled = !alphaButton.disabled;
     });
 
     buildList();

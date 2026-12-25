@@ -18,9 +18,12 @@ function createFakePage(url = "about:blank") {
       listeners.set(event, handler);
     }),
     removeAllListeners: vi.fn(),
-    bringToFront: vi.fn().mockResolvedValue(undefined),
     mainFrame: vi.fn(),
     goto: vi.fn().mockResolvedValue(undefined),
+    bringToFront: vi.fn().mockResolvedValue(undefined),
+    // Stands in for a page with an undismissed dialog: anything evaluated in
+    // the page never answers. Tab activation must not depend on it.
+    evaluate: vi.fn(() => new Promise<never>(() => {})),
     url: () => url,
   };
   return { fakePage, listeners, page: fakePage as unknown as Page };
@@ -54,6 +57,123 @@ describe("PageManager init scripts (issue #18)", () => {
     await pageManager.openTab(createFakeBrowserManager(page));
 
     expect(fakePage.evaluateOnNewDocument).not.toHaveBeenCalled();
+  });
+
+  // #310: the browser's focused tab follows Charlotte's active tab. Charlotte
+  // only moves focus on its own initiative in a headless browser it launched
+  // (`focusTabs`); an explicit tab switch focuses in every mode.
+  describe("keeping the focused tab on the active tab", () => {
+    const ownedHeadless = { focusTabs: true };
+
+    it("focuses a newly opened tab before navigating it", async () => {
+      const pageManager = new PageManager(undefined, undefined, ownedHeadless);
+      const { fakePage, page } = createFakePage();
+
+      await pageManager.openTab(createFakeBrowserManager(page), "https://example.com/");
+
+      expect(fakePage.bringToFront).toHaveBeenCalledTimes(1);
+      expect(fakePage.goto).toHaveBeenCalledTimes(1);
+      // Focus before navigation: the tab is focused even while it loads, the
+      // same contract charlotte_navigate has.
+      expect(fakePage.bringToFront.mock.invocationCallOrder[0]).toBeLessThan(
+        fakePage.goto.mock.invocationCallOrder[0],
+      );
+    });
+
+    it("never asks the page whether it has focus", async () => {
+      // The fake page's evaluate never resolves, as a page behind an
+      // undismissed dialog would not. Every activation path must still finish.
+      const pageManager = new PageManager(undefined, undefined, ownedHeadless);
+      const first = createFakePage();
+      const second = createFakePage();
+      const firstTabId = await pageManager.openTab(createFakeBrowserManager(first.page));
+      const secondTabId = await pageManager.openTab(createFakeBrowserManager(second.page));
+
+      await pageManager.switchTab(firstTabId);
+      await pageManager.focusActiveTab();
+      await pageManager.switchTab(secondTabId);
+      await pageManager.closeTab(secondTabId);
+
+      expect(first.fakePage.evaluate).not.toHaveBeenCalled();
+      expect(second.fakePage.evaluate).not.toHaveBeenCalled();
+      expect(pageManager.getActiveTabId()).toBe(firstTabId);
+    });
+
+    it("never focuses tabs on its own when focusTabs is off (attached or visible browser)", async () => {
+      const pageManager = new PageManager(undefined, undefined, { focusTabs: false });
+      const { fakePage, page } = createFakePage();
+
+      await pageManager.openTab(createFakeBrowserManager(page), "https://example.com/");
+      await pageManager.focusActiveTab();
+
+      // Bookkeeping only: the user's visible tab is never switched.
+      expect(fakePage.bringToFront).not.toHaveBeenCalled();
+      expect(fakePage.goto).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not focus tabs on its own unless told it may", async () => {
+      const pageManager = new PageManager();
+      const { fakePage, page } = createFakePage();
+
+      await pageManager.openTab(createFakeBrowserManager(page));
+      await pageManager.focusActiveTab();
+
+      expect(fakePage.bringToFront).not.toHaveBeenCalled();
+    });
+
+    it("switchTab focuses even when focusTabs is off (explicit switch)", async () => {
+      const pageManager = new PageManager(undefined, undefined, { focusTabs: false });
+      const first = createFakePage();
+      const second = createFakePage();
+      await pageManager.openTab(createFakeBrowserManager(first.page));
+      const secondTabId = await pageManager.openTab(createFakeBrowserManager(second.page));
+
+      await pageManager.switchTab(secondTabId);
+
+      // An explicit tab switch brings the tab to front in every browser
+      // mode; the focusTabs gate covers only implicit activations.
+      expect(second.fakePage.bringToFront).toHaveBeenCalledTimes(1);
+      expect(pageManager.getActiveTabId()).toBe(secondTabId);
+    });
+
+    it("closeTab focuses the fallback tab so activeTabId cannot drift from focus", async () => {
+      const pageManager = new PageManager(undefined, undefined, ownedHeadless);
+      const first = createFakePage();
+      const second = createFakePage();
+      const firstTabId = await pageManager.openTab(createFakeBrowserManager(first.page));
+      const secondTabId = await pageManager.openTab(createFakeBrowserManager(second.page));
+      first.fakePage.bringToFront.mockClear();
+
+      await pageManager.closeTab(secondTabId);
+
+      // The remaining (first) tab becomes active and is brought to front.
+      expect(first.fakePage.bringToFront).toHaveBeenCalledTimes(1);
+      expect(pageManager.getActiveTabId()).toBe(firstTabId);
+    });
+
+    it("focuses the fallback tab when the active tab closes itself", async () => {
+      const pageManager = new PageManager(undefined, undefined, ownedHeadless);
+      const first = createFakePage();
+      const second = createFakePage();
+      const firstTabId = await pageManager.openTab(createFakeBrowserManager(first.page));
+      await pageManager.openTab(createFakeBrowserManager(second.page));
+      first.fakePage.bringToFront.mockClear();
+
+      second.listeners.get("close")!();
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(pageManager.getActiveTabId()).toBe(firstTabId);
+      expect(first.fakePage.bringToFront).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not reject when the tab can no longer be brought to front", async () => {
+      const pageManager = new PageManager(undefined, undefined, ownedHeadless);
+      const { fakePage, page } = createFakePage();
+      await pageManager.openTab(createFakeBrowserManager(page));
+      fakePage.bringToFront.mockRejectedValue(new Error("Target closed"));
+
+      await expect(pageManager.focusActiveTab()).resolves.toBeUndefined();
+    });
   });
 
   it("registerInitScript applies to existing pages and to pages opened afterwards", async () => {
@@ -99,6 +219,8 @@ describe("PageManager init scripts (issue #18)", () => {
       const pageManager = new PageManager(createDefaultConfig(), undefined, options);
       const opener = createFakePage();
       await pageManager.openTab(createFakeBrowserManager(opener.page));
+      // Opening the tab focuses it; count only what the popup causes.
+      opener.fakePage.bringToFront.mockClear();
       const popup = createFakePage("https://example.com/popup");
       opener.listeners.get("popup")!(popup.page);
       await new Promise((resolve) => setImmediate(resolve));

@@ -1,8 +1,9 @@
 import { z } from "zod";
+import type { CDPSession } from "puppeteer";
 import { CharlotteError, CharlotteErrorCode } from "../types/errors.js";
 import { logger } from "../utils/logger.js";
 import { defineTool, DEFAULT_SESSION_ID, type ToolDefinition } from "./types.js";
-import { ensureReady } from "./tool-helpers.js";
+import { ensureReady, handleToolError } from "./tool-helpers.js";
 
 /**
  * Default cap for evaluate results.
@@ -25,28 +26,37 @@ const evaluateTool = defineTool({
       .describe("If the expression returns a Promise, await it before returning (default: true)"),
   },
   async handler(deps, { expression, timeout, await_promise }) {
-    await ensureReady(deps);
-    const page = deps.pageManager.getActivePage();
-
     const evaluationTimeout = timeout ?? 5000;
     const shouldAwaitPromise = await_promise ?? true;
 
-    const cdpSession = await page.createCDPSession();
+    let cdpSession: CDPSession | undefined;
     // Track the race fallback timer so it can be cleared once the CDP call
     // settles — otherwise it leaks a pending timer (and keeps the event loop
     // alive ~500ms past resolution / through teardown) (#204).
     let raceTimer: ReturnType<typeof setTimeout> | undefined;
     try {
+      // Inside the try so a dead browser or a missing tab comes back as a
+      // structured error with session_id, like every other tool.
+      await ensureReady(deps);
+      const page = deps.pageManager.getActivePage();
+      cdpSession = await page.createCDPSession();
+
+      const evaluationPromise = cdpSession.send("Runtime.evaluate", {
+        expression,
+        returnByValue: true,
+        awaitPromise: shouldAwaitPromise,
+        timeout: evaluationTimeout,
+      });
+      // If the fallback timer wins the race, the CDP call is still pending and
+      // will reject once the session is detached below. Mark that rejection
+      // handled so it cannot surface as an unhandled rejection.
+      evaluationPromise.catch(() => {});
+
       const evalResult = await Promise.race([
-        cdpSession.send("Runtime.evaluate", {
-          expression,
-          returnByValue: true,
-          awaitPromise: shouldAwaitPromise,
-          timeout: evaluationTimeout,
-        }),
+        evaluationPromise,
         new Promise<never>((_, reject) => {
           raceTimer = setTimeout(
-            () => reject(new Error("TIMEOUT")),
+            () => reject(new EvaluationTimeoutError()),
             evaluationTimeout + 500, // slightly longer than CDP timeout as fallback
           );
         }),
@@ -72,13 +82,14 @@ const evaluateTool = defineTool({
       // can't round-trip an entire multi-MB document straight into the response (#188).
       const maxBytes = deps.config.limits.maxEvaluateBytes ?? DEFAULT_MAX_EVALUATE_BYTES;
       const serialized = JSON.stringify(result, null, 2);
-      if (Buffer.byteLength(serialized, "utf-8") > maxBytes) {
+      const serializedBytes = Buffer.byteLength(serialized, "utf-8");
+      if (serializedBytes > maxBytes) {
         const truncatedPayload = {
           type: result.type,
           value: truncateToBytes(serialized, maxBytes),
           truncated: {
             reason: `Evaluate result exceeded ${maxBytes} bytes and was truncated.`,
-            total_bytes: Buffer.byteLength(serialized, "utf-8"),
+            total_bytes: serializedBytes,
             suggestion:
               "Return a smaller value (e.g. select a subtree, project specific fields), " +
               "or write the full result to disk yourself via the page before reading it back.",
@@ -107,78 +118,68 @@ const evaluateTool = defineTool({
         ],
       };
     } catch (error: unknown) {
-      if (error instanceof CharlotteError) {
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: JSON.stringify({ session_id: DEFAULT_SESSION_ID, ...error.toResponse() }),
-            },
-          ],
-          isError: true,
-        };
-      }
-
-      if (error instanceof Error && error.message === "TIMEOUT") {
-        const timeoutError = new CharlotteError(
-          CharlotteErrorCode.TIMEOUT,
-          `Expression evaluation exceeded ${evaluationTimeout}ms. The expression may have had side effects before termination.`,
+      if (error instanceof EvaluationTimeoutError) {
+        return handleToolError(
+          new CharlotteError(
+            CharlotteErrorCode.TIMEOUT,
+            `Expression evaluation exceeded ${evaluationTimeout}ms. The expression may have had side effects before termination.`,
+          ),
         );
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: JSON.stringify({
-                session_id: DEFAULT_SESSION_ID,
-                ...timeoutError.toResponse(),
-              }),
-            },
-          ],
-          isError: true,
-        };
       }
-
-      logger.error("Unexpected error in evaluate", error);
-      const sessionError = new CharlotteError(
-        CharlotteErrorCode.SESSION_ERROR,
-        `Unexpected error: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: JSON.stringify({ session_id: DEFAULT_SESSION_ID, ...sessionError.toResponse() }),
-          },
-        ],
-        isError: true,
-      };
+      if (!(error instanceof CharlotteError)) {
+        logger.error("Unexpected error in evaluate", error);
+      }
+      return handleToolError(error);
     } finally {
       // Clear the race fallback timer so it never fires after the CDP call
       // settled (prevents a leaked timer keeping the loop alive) (#204).
       if (raceTimer) clearTimeout(raceTimer);
-      await cdpSession.detach();
+      // The session may already be gone (page closed, browser crashed); a
+      // failed detach must not replace the tool's own result or error.
+      await cdpSession?.detach().catch(() => {});
     }
   },
 });
 
+/** Raised by the fallback timer when `Runtime.evaluate` never settles. */
+class EvaluationTimeoutError extends Error {
+  constructor() {
+    super("Evaluation timed out");
+    this.name = "EvaluationTimeoutError";
+  }
+}
+
 export const evaluateTools: ToolDefinition[] = [evaluateTool];
 
+const TRUNCATION_MARKER = "…[truncated]";
+
 /**
- * Truncate a string so its UTF-8 encoding fits within `maxBytes`, appending a
- * marker. Slices on a character boundary (a generous over-slice by character
- * count is fine — JSON-escaped text is at most a few bytes per char) so we
- * never split a multi-byte sequence.
+ * Truncate a string so its UTF-8 encoding fits within `maxBytes`, marker
+ * included, and append the marker.
+ *
+ * Runs in time proportional to `maxBytes`, not to the input: at most
+ * `maxBytes` UTF-16 units are encoded once, and the cut is then moved back to
+ * a UTF-8 character boundary. (It used to drop one character per iteration
+ * and re-measure the whole string each time, which on a few hundred kilobytes
+ * of multi-byte text blocked the event loop for tens of seconds.) Cutting on
+ * a UTF-8 boundary also never splits a surrogate pair, since a pair encodes
+ * to a single 4-byte sequence.
  */
-function truncateToBytes(text: string, maxBytes: number): string {
-  const marker = "…[truncated]";
-  // Reserve room for the marker; conservatively cap characters at maxBytes
-  // (UTF-8 is >=1 byte/char, so this is always within budget).
-  const budget = Math.max(0, maxBytes - Buffer.byteLength(marker, "utf-8"));
-  let sliced = text.slice(0, budget);
-  while (Buffer.byteLength(sliced, "utf-8") > budget && sliced.length > 0) {
-    sliced = sliced.slice(0, -1);
+export function truncateToBytes(text: string, maxBytes: number): string {
+  const byteBudget = Math.max(0, maxBytes - Buffer.byteLength(TRUNCATION_MARKER, "utf-8"));
+  // Every UTF-16 unit encodes to at least one byte, so the first `byteBudget`
+  // units always cover the bytes we can keep.
+  const encoded = Buffer.from(text.slice(0, byteBudget), "utf-8");
+  if (encoded.length <= byteBudget) {
+    return encoded.toString("utf-8") + TRUNCATION_MARKER;
   }
-  return sliced + marker;
+  let cutIndex = byteBudget;
+  // 0b10xxxxxx is a continuation byte: step back to the start of that
+  // character so a partial sequence is dropped, not emitted.
+  while (cutIndex > 0 && (encoded[cutIndex] & 0xc0) === 0x80) {
+    cutIndex--;
+  }
+  return encoded.subarray(0, cutIndex).toString("utf-8") + TRUNCATION_MARKER;
 }
 
 /**

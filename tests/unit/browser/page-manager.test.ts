@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { PageManager } from "../../../src/browser/page-manager.js";
 import type { BrowserManager } from "../../../src/browser/browser-manager.js";
 import type { Page } from "puppeteer";
+import type { NavigationDenyInfo } from "../../../src/browser/navigation-guard.js";
 import { createDefaultConfig } from "../../../src/types/config.js";
 
 /**
@@ -99,5 +100,36 @@ describe("PageManager init scripts (issue #18)", () => {
     await pageManager.adoptExistingPages(fakeBrowser as never);
 
     expect(adopted.fakePage.evaluateOnNewDocument).toHaveBeenCalledWith("window.__adopted = 1");
+  });
+});
+
+describe("PageManager.clearErrors", () => {
+  const navigationBlock: NavigationDenyInfo = {
+    url: "http://169.254.169.254/",
+    ip: "169.254.169.254",
+    reason: "denied-range",
+  };
+
+  it("clears the recorded navigation block when no tab is active", () => {
+    // The block is session-level: it must not outlive the navigation attempt
+    // it was recorded for just because the active tab has gone away.
+    const pageManager = new PageManager(createDefaultConfig());
+    pageManager.recordNavigationBlock(navigationBlock);
+    expect(pageManager.getLastNavigationBlock()).not.toBeNull();
+
+    pageManager.clearErrors();
+
+    expect(pageManager.getLastNavigationBlock()).toBeNull();
+  });
+
+  it("clears the recorded navigation block when a tab is active", async () => {
+    const pageManager = new PageManager(createDefaultConfig());
+    const { page } = createFakePage();
+    await pageManager.openTab(createFakeBrowserManager(page));
+    pageManager.recordNavigationBlock(navigationBlock);
+
+    pageManager.clearErrors();
+
+    expect(pageManager.getLastNavigationBlock()).toBeNull();
   });
 });

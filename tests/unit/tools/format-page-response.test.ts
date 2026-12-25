@@ -33,7 +33,10 @@ function fakeElement(index: number): InteractiveElement {
 describe("formatPageResponse (#188, #204)", () => {
   it("merges extra keys at the top level alongside the stripped page payload", () => {
     const rep = baseRepresentation();
-    const result = formatPageResponse(rep, { extra: { tab_id: "tab-42" } });
+    const result = formatPageResponse(rep, {
+      extra: { tab_id: "tab-42" },
+      maxResponseBytes: 1_000_000,
+    });
     const payload = JSON.parse(result.content[0].text);
 
     expect(payload.tab_id).toBe("tab-42");
@@ -72,7 +75,7 @@ describe("formatPageResponse (#188, #204)", () => {
 
   it("does not degrade a small response", () => {
     const rep = baseRepresentation({ interactive: [fakeElement(0)] });
-    const result = formatPageResponse(rep);
+    const result = formatPageResponse(rep, { maxResponseBytes: 1_000_000 });
     const payload = JSON.parse(result.content[0].text);
 
     expect(payload.response_truncated).toBeUndefined();

@@ -51,7 +51,15 @@ export class StaticServer {
 
     // Deny dot-file requests (e.g. GET /.git/config) before static middleware.
     app.use((req: Request, res: Response, next: NextFunction) => {
-      const decodedUrl = decodeURIComponent(req.path);
+      let decodedUrl: string;
+      try {
+        decodedUrl = decodeURIComponent(req.path);
+      } catch {
+        // Malformed percent-encoding (e.g. `/%E0%A4%A`) makes decodeURIComponent
+        // throw a URIError, which would otherwise surface as a 500.
+        res.status(400).send("Bad Request");
+        return;
+      }
       if (decodedUrl.split("/").some((segment) => segment.startsWith("."))) {
         res.status(403).send("Forbidden");
         return;

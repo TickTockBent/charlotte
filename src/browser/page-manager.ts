@@ -366,7 +366,8 @@ export class PageManager {
         if (this.activeTabId === tabId) {
           // Site-initiated close: same sync-to-fallback as closeTab, but
           // this runs in a synchronous event handler, so activation is
-          // fire-and-forget.
+          // fire-and-forget. That is safe: activateTab never rejects, and it
+          // sets activeTabId before its first await.
           const remaining = this.pages.keys().next();
           this.activeTabId = remaining.done ? null : remaining.value;
           const fallback = this.activeTabId ? this.pages.get(this.activeTabId) : undefined;
@@ -540,18 +541,9 @@ export class PageManager {
    * necessarily the opener: a background tab can open a popup too.
    */
   private refocusActiveTabAfterPopup(): void {
-    if (!this.focusTabs || this.activeTabId === null) return;
-    const activeTabIdAtPopup = this.activeTabId;
-    const activePage = this.pages.get(activeTabIdAtPopup)?.page;
-    if (!activePage) return;
-
-    // The popup handler is synchronous, so this runs in the background. It
-    // never rejects: a tab that closed in the meantime is not an error.
-    void activePage.bringToFront().catch((error: unknown) => {
-      logger.debug(`Could not re-focus ${activeTabIdAtPopup} after a popup`, {
-        error: (error as Error).message,
-      });
-    });
+    // The popup handler is synchronous, so this runs in the background; the
+    // helper never rejects.
+    void this.focusActiveTab();
   }
 
   /**
@@ -571,31 +563,36 @@ export class PageManager {
    * openTab, the two close fallbacks, CDP adoption), so activeTabId can
    * never drift from the focused tab: with tabs alpha, bravo and charlie
    * active, closing charlie used to leave Charlotte on alpha while Chrome
-   * focused bravo. Focus is only stolen when this Charlotte owns a
-   * headless browser (see focusTabs), and is skipped when the tab already
-   * has it, so navigating the frontmost tab is free of side effects.
-   * Explicit switches (switchTab) pass explicit: true and focus
-   * regardless of the focusTabs gate: bringing the tab to front is the
-   * user-visible point of the call, in every browser mode.
+   * focused bravo.
+   *
+   * Focus is only taken when Charlotte owns a headless browser (see
+   * focusTabs). Explicit switches (switchTab) pass explicit: true and focus
+   * regardless: bringing the tab to front is the user-visible point of that
+   * call, in every browser mode.
+   *
+   * The tab is brought to front without first asking whether it already has
+   * focus. `document.hasFocus()` has to run in the page, and a page with an
+   * undismissed dialog never answers, which would hang navigate, tab switch
+   * and tab close on exactly the pages an agent most needs to leave.
+   * `bringToFront()` is a browser-level call: it returns with a dialog open
+   * and costs nothing on a tab that is already in front.
+   *
+   * Never rejects, so callers in synchronous event handlers can fire it
+   * without awaiting.
    */
   private async activateTab(tabId: string, page: Page, explicit = false): Promise<void> {
     this.activeTabId = tabId;
     if (!explicit && !this.focusTabs) return;
+    // Nothing is awaited between setting activeTabId and issuing the call, so
+    // activations reach the browser in the order they were made: a caller
+    // that does not await (the site-close and popup handlers) cannot land
+    // after a later switchTab and undo it.
     try {
-      const focused = await page.evaluate(() => document.hasFocus());
-      if (!focused) {
-        // Re-check under the focus check: a site-initiated close handler
-        // fires this without awaiting, and a switchTab may have landed in
-        // between, in which case focusing the stale tab would reintroduce
-        // exactly the drift this helper exists to prevent.
-        if (this.activeTabId === tabId) {
-          await page.bringToFront();
-        }
-      }
+      await page.bringToFront();
     } catch (error) {
-      // The page may be mid-navigation, crashed or already closing; the
-      // activeTabId bookkeeping above is the part that matters.
-      logger.debug("Tab focus check failed", {
+      // The page may be crashed or already closing; the activeTabId
+      // bookkeeping above is the part that matters.
+      logger.debug("Could not bring tab to front", {
         tabId,
         error: error instanceof Error ? error.message : String(error),
       });
@@ -603,9 +600,10 @@ export class PageManager {
   }
 
   /**
-   * Bring the active tab to front (owned headless browsers only, skipped
-   * when it already has focus). Used by tools that operate on the active
-   * tab, so the tab is focused even while a navigation is still loading.
+   * Bring the active tab to front (owned headless browsers only). Used by
+   * tools that operate on the active tab, so the tab is focused even while a
+   * navigation is still loading, and after a popup has taken the front.
+   * Never rejects.
    */
   async focusActiveTab(): Promise<void> {
     const managedPage = this.activeTabId ? this.pages.get(this.activeTabId) : undefined;
@@ -626,8 +624,8 @@ export class PageManager {
     this.pages.set(tabId, managedPage);
 
     // Make the new tab the active, focused tab before navigation starts
-    // (guarded: owned headless browsers only, skipped when already
-    // focused), so focus-based consumers see the right page.
+    // (owned headless browsers only), so focus-based consumers see the
+    // right page.
     await this.activateTab(tabId, page);
 
     if (url) {
@@ -657,8 +655,9 @@ export class PageManager {
       this.wirePageListeners(managedPage);
       this.pages.set(tabId, managedPage);
 
-      // First adopted page becomes active (focus only on owned headless
-      // browsers; adoption runs against an attached browser in CDP mode)
+      // First adopted page becomes active. Adoption only happens when
+      // attached to an existing browser, where focusTabs is false, so this
+      // records the active tab and never changes what that browser shows.
       if (!this.activeTabId) {
         await this.activateTab(tabId, page);
       }
@@ -766,10 +765,17 @@ export class PageManager {
         url = "about:blank";
       }
       let title: string;
-      try {
-        title = await managedPage.page.title();
-      } catch {
-        title = "(unavailable)";
+      if (managedPage.pendingDialog) {
+        // page.title() runs in the page, and a page with an undismissed
+        // dialog never answers: listing tabs (and closing one, which lists
+        // the rest) would hang until the dialog was handled.
+        title = "(unavailable: dialog open)";
+      } else {
+        try {
+          title = await managedPage.page.title();
+        } catch {
+          title = "(unavailable)";
+        }
       }
       tabs.push({
         id,

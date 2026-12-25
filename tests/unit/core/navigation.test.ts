@@ -27,6 +27,7 @@ describe("charlotte_navigate tab focus", () => {
         clearErrors: vi.fn(),
         focusActiveTab: vi.fn().mockResolvedValue(undefined),
         getLastNavigationBlock: () => null,
+        advanceDocumentIfUntracked: vi.fn(),
         getPendingDialogInfo: () => ({ type: "alert", message: "hi" }),
         getConsoleErrors: () => [],
         getNetworkErrors: () => [],
@@ -35,6 +36,7 @@ describe("charlotte_navigate tab focus", () => {
       config: {
         defaultViewport: { width: 1440, height: 900 },
         limits: { maxResponseBytes: 2_000_000 },
+        remoteArtifacts: { enabled: false },
       },
     };
 
@@ -46,7 +48,7 @@ describe("charlotte_navigate tab focus", () => {
       timeout: 30000,
     });
     // Focus is established through PageManager.focusActiveTab (guarded:
-    // owned headless browsers only, skipped when already focused), AFTER
+    // owned headless browsers only), AFTER
     // error state is cleared and BEFORE navigation starts, so the tab is
     // focused even while the page is still loading.
     const clearErrorsOrder = vi.mocked(deps.pageManager.clearErrors).mock.invocationCallOrder[0];

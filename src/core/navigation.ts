@@ -124,9 +124,9 @@ const navigateTool = defineTool({
         // Focus the active tab before navigation starts, so the tab is
         // focused even while the page is still loading — the same contract
         // charlotte_tab_switch has. Guarded inside PageManager: owned
-        // headless browsers only, and skipped when the tab already has
-        // focus. Runs after clearErrors() inside this try, so a failure
-        // here can't be misreported as a stale NAVIGATION_BLOCKED.
+        // headless browsers only. Runs after clearErrors() inside this
+        // try, so a failure here can't be misreported as a stale
+        // NAVIGATION_BLOCKED.
         await deps.pageManager.focusActiveTab();
 
         await page.goto(url, {

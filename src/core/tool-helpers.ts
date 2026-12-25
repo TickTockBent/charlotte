@@ -297,6 +297,26 @@ export function isElementIdOnActivePage(
 }
 
 /**
+ * True when the element an ID stands for is on the active page right now.
+ *
+ * For an accessibility-derived ID this is {@link isElementIdOnActivePage}: the
+ * caller renders first, and the fresh ID map says whether the element is there.
+ * A selector-mode (`dom-`) ID is different: its registration outlives renders
+ * and stays in the map after its element has been removed, so the map alone
+ * would report a removed element as present for the rest of the document's
+ * life. For those, ask the registered node itself.
+ */
+export async function isElementPresentOnActivePage(
+  deps: SessionContext,
+  elementId: string,
+): Promise<boolean> {
+  if (!isElementIdOnActivePage(deps, elementId)) return false;
+  const domRegistration = deps.elementIdGenerator.getDomQueryRegistration(elementId);
+  if (!domRegistration) return true;
+  return isDomQueryNodeConnected(deps, deps.pageManager.getActivePage(), domRegistration);
+}
+
+/**
  * Drop every dom- registration whose document has been replaced (#299). The
  * registrations are global to the session but each is stamped with the tab it
  * came from, so a navigation in a background tab only invalidates that tab's
@@ -327,6 +347,26 @@ async function isDomQueryNodeConnected(
   page: Page,
   registration: DomQueryRegistration,
 ): Promise<boolean> {
+  return (await readDomQueryNodeState(deps, page, registration)) !== null;
+}
+
+/** What the page reports about the node a `dom-` ID was issued for. */
+export interface DomQueryNodeState {
+  /** Rendered with a non-empty box and not hidden by CSS. */
+  visible: boolean;
+  /** Not `:disabled` and not `aria-disabled="true"`. */
+  enabled: boolean;
+}
+
+/**
+ * Read the live state of the node a `dom-` ID was issued for, or null when the
+ * node is no longer attached to its document.
+ */
+async function readDomQueryNodeState(
+  deps: SessionContext,
+  page: Page,
+  registration: DomQueryRegistration,
+): Promise<DomQueryNodeState | null> {
   const objectGroup = "charlotte-dom-id-check";
   let cdpSession: CDPSession | undefined;
   try {
@@ -336,20 +376,49 @@ async function isDomQueryNodeConnected(
       backendNodeId: registration.backendDOMNodeId,
       objectGroup,
     });
-    if (!object?.objectId) return false;
+    if (!object?.objectId) return null;
     // A node can be removed from the document and still be alive because page
     // script holds a reference to it, so ask the node itself.
-    const connectedResult = await cdpSession.send("Runtime.callFunctionOn", {
+    const stateResult = await cdpSession.send("Runtime.callFunctionOn", {
       objectId: object.objectId,
-      functionDeclaration: "function() { return this.isConnected === true; }",
+      functionDeclaration: `function() {
+        if (this.isConnected !== true) return null;
+        var box = this.getBoundingClientRect();
+        var shownByCss = typeof this.checkVisibility === "function"
+          ? this.checkVisibility({ visibilityProperty: true })
+          : true;
+        return {
+          visible: shownByCss && box.width > 0 && box.height > 0,
+          enabled: !this.matches(":disabled") && this.getAttribute("aria-disabled") !== "true",
+        };
+      }`,
       returnByValue: true,
     });
-    return connectedResult.result?.value === true;
+    const nodeState = stateResult.result?.value as DomQueryNodeState | null | undefined;
+    if (!nodeState) return null;
+    return { visible: nodeState.visible === true, enabled: nodeState.enabled === true };
   } catch {
-    return false;
+    return null;
   } finally {
     await cdpSession?.send("Runtime.releaseObjectGroup", { objectGroup }).catch(() => {});
   }
+}
+
+/**
+ * Live state for a `dom-` ID on the active page.
+ *
+ * Returns `undefined` when the ID is not a selector-mode ID (the caller should
+ * use the rendered interactive list), and `null` when it is one but its
+ * element is not on the active page or has left the document.
+ */
+export async function readDomQueryElementState(
+  deps: SessionContext,
+  elementId: string,
+): Promise<DomQueryNodeState | null | undefined> {
+  const domRegistration = deps.elementIdGenerator.getDomQueryRegistration(elementId);
+  if (!domRegistration) return undefined;
+  if (!isElementIdOnActivePage(deps, elementId)) return null;
+  return readDomQueryNodeState(deps, deps.pageManager.getActivePage(), domRegistration);
 }
 
 /**

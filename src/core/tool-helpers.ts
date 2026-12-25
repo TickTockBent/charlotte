@@ -68,8 +68,6 @@ export async function ensureReady(
 
 export interface RenderOptions {
   detail?: DetailLevel;
-  selector?: string;
-  includeStyles?: boolean;
   /** Who triggered this render. Controls auto-snapshot behavior. */
   source?: "observe" | "action" | "internal";
   /** Force a snapshot regardless of auto_snapshot config. */
@@ -88,13 +86,7 @@ export async function renderActivePage(
   deps: SessionContext,
   options: RenderOptions = {},
 ): Promise<PageRepresentation> {
-  const {
-    detail = "summary",
-    selector,
-    includeStyles,
-    source = "internal",
-    forceSnapshot = false,
-  } = options;
+  const { detail = "summary", source = "internal", forceSnapshot = false } = options;
 
   const page = deps.pageManager.getActivePage();
 
@@ -130,11 +122,7 @@ export async function renderActivePage(
   // ID-map swap doesn't carry them over.
   pruneStaleDomQueryIds(deps);
 
-  const representation = await deps.rendererPipeline.render(page, {
-    detail,
-    selector,
-    includeStyles,
-  });
+  const representation = await deps.rendererPipeline.render(page, { detail });
 
   // Attach collected errors from page manager
   representation.errors = {
@@ -520,12 +508,6 @@ export function stripEmptyFields(representation: PageRepresentation): Record<str
 }
 
 /**
- * Byte ceiling used by {@link formatPageResponse} when the caller does not
- * supply config-driven limits. Mirrors {@link DEFAULT_OUTPUT_LIMITS.maxResponseBytes}.
- */
-const FALLBACK_MAX_RESPONSE_BYTES = 1_000_000;
-
-/**
  * Degrade an over-large serialized page response (#188).
  *
  * When the compact JSON exceeds `maxBytes`, we drop the heavy fields
@@ -558,7 +540,8 @@ function degradeOversizedResponse(
       reason: `Full response exceeded ${maxBytes} bytes and was replaced with this summary.`,
       suggestion:
         "Re-run with output_file to write the full page representation to disk, " +
-        "or use a narrower detail level / selector (e.g. charlotte_find for specific elements).",
+        "use a narrower detail level (minimal, or view: tree), " +
+        "or use charlotte_find to fetch specific elements.",
     },
   };
 
@@ -580,10 +563,28 @@ export interface FormatPageResponseOptions {
   extra?: Record<string, unknown>;
   /**
    * Byte ceiling before the response degrades to a compact summary (#188).
-   * Pass `deps.config.limits.maxResponseBytes`; defaults to
-   * {@link FALLBACK_MAX_RESPONSE_BYTES} when omitted.
+   * Pass `deps.config.limits.maxResponseBytes`. Required, so a tool cannot
+   * skip the operator's configured ceiling by leaving it out.
    */
-  maxResponseBytes?: number;
+  maxResponseBytes: number;
+}
+
+/**
+ * The stripped page representation, or its compact summary when the stripped
+ * form would serialize to more than `maxResponseBytes` (#188). For tools that
+ * embed the page inside a larger payload (e.g. the `page` field of
+ * `charlotte_wait_for`'s timeout error) instead of returning it at the top
+ * level through {@link formatPageResponse}.
+ */
+export function capPagePayload(
+  representation: PageRepresentation,
+  maxResponseBytes: number,
+): Record<string, unknown> {
+  const cleaned = stripEmptyFields(representation);
+  if (Buffer.byteLength(JSON.stringify(cleaned), "utf-8") > maxResponseBytes) {
+    return degradeOversizedResponse(cleaned, representation, maxResponseBytes);
+  }
+  return cleaned;
 }
 
 /**
@@ -596,11 +597,11 @@ export interface FormatPageResponseOptions {
  */
 export function formatPageResponse(
   representation: PageRepresentation,
-  options: FormatPageResponseOptions = {},
+  options: FormatPageResponseOptions,
 ): {
   content: Array<{ type: "text"; text: string }>;
 } {
-  const { extra, maxResponseBytes = FALLBACK_MAX_RESPONSE_BYTES } = options;
+  const { extra, maxResponseBytes } = options;
   const cleaned = stripEmptyFields(representation);
   const payload = { session_id: DEFAULT_SESSION_ID, ...(extra ?? {}), ...cleaned };
 

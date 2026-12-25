@@ -25,6 +25,8 @@ export class DevModeState {
   private fileWatcher = new FileWatcher();
   private pendingReloadEvent: ReloadEvent | null = null;
   private reloadInProgress: Promise<void> | null = null;
+  /** Set when files change during a reload; the running reload loop goes round once more. */
+  private trailingReloadRequested = false;
 
   async startServing(options: DevServeOptions): Promise<StaticServerInfo> {
     // Stop any existing serving session first
@@ -66,6 +68,7 @@ export class DevModeState {
     }
     this.pendingReloadEvent = null;
     this.reloadInProgress = null;
+    this.trailingReloadRequested = false;
   }
 
   consumePendingReloadEvent(): ReloadEvent | null {
@@ -102,50 +105,56 @@ export class DevModeState {
       };
     }
 
-    // Reload the active page if not already reloading.
-    // If a reload is already in progress, we already merged the changed files into
-    // pendingReloadEvent above. We schedule a trailing reload so the page does not stay stale
-    // when files arrive during an in-progress reload (e.g. a slow page reload with rapid saves).
+    // One reload runs at a time. A change that arrives while a reload is in
+    // progress is already merged into pendingReloadEvent above; here it only
+    // asks for one more reload after the current one, so the page does not
+    // stay stale (#203). The lock is held by the whole run, trailing reloads
+    // included, and is released only when the run ends: releasing it when the
+    // first reload finished let a third save start a concurrent page.reload().
     if (this.reloadInProgress) {
       logger.debug("Reload already in progress; trailing reload will run when current finishes");
-      this.reloadInProgress = this.reloadInProgress.then(() => {
-        // By the time the current reload finishes a new reloadInProgress has been set to null.
-        // Re-check whether there are still pending events to service; if the file-watcher fired
-        // again during the reload those files are already in pendingReloadEvent.
-        if (!pageManager.hasPages()) {
-          return;
-        }
-        const nextPage = pageManager.getActivePage();
-        return nextPage
-          .reload({ waitUntil: "load" })
-          .then(() => {
-            logger.info("Trailing page reload completed after file change");
-          })
-          .catch((error: unknown) => {
-            logger.warn("Failed to run trailing reload after file change", error);
-          });
-      });
+      this.trailingReloadRequested = true;
       return;
     }
 
-    if (!pageManager.hasPages()) {
-      logger.warn("No active page to reload after file change");
-      return;
-    }
-
-    const page = pageManager.getActivePage();
-    this.reloadInProgress = page
-      .reload({ waitUntil: "load" })
-      .then(() => {
-        logger.info("Page reloaded after file change", {
-          files: changedFiles,
-        });
-      })
-      .catch((error: unknown) => {
-        logger.warn("Failed to reload page after file change", error);
-      })
-      .finally(() => {
+    const reloadRun = this.runReloads(pageManager, changedFiles).finally(() => {
+      // stopAll() may have dropped this run and a later one may have started.
+      if (this.reloadInProgress === reloadRun) {
         this.reloadInProgress = null;
-      });
+      }
+    });
+    this.reloadInProgress = reloadRun;
+  }
+
+  /**
+   * Reload the active page, then once more for as long as changes arrived
+   * during the previous reload. Any number of changes during one reload
+   * collapse into a single trailing reload. Never rejects.
+   */
+  private async runReloads(pageManager: PageManager, changedFiles: string[]): Promise<void> {
+    let isTrailingReload = false;
+    do {
+      this.trailingReloadRequested = false;
+      if (!pageManager.hasPages()) {
+        if (!isTrailingReload) logger.warn("No active page to reload after file change");
+        return;
+      }
+      try {
+        await pageManager.getActivePage().reload({ waitUntil: "load" });
+        if (isTrailingReload) {
+          logger.info("Trailing page reload completed after file change");
+        } else {
+          logger.info("Page reloaded after file change", { files: changedFiles });
+        }
+      } catch (error: unknown) {
+        logger.warn(
+          isTrailingReload
+            ? "Failed to run trailing reload after file change"
+            : "Failed to reload page after file change",
+          error,
+        );
+      }
+      isTrailingReload = true;
+    } while (this.trailingReloadRequested);
   }
 }

@@ -161,6 +161,32 @@ export function assertTypingDurationWithinLimit(
   }
 }
 
+/**
+ * How long a single interaction may run before the tool gives up on it.
+ *
+ * An action normally finishes in milliseconds. One that never settles and
+ * opens no dialog would otherwise hold the tool call open until the MCP
+ * client's own timeout, with no explanation.
+ */
+export const DEFAULT_ACTION_TIMEOUT_MS = 30000;
+
+/**
+ * Action timeout for an operation that types `keystrokeCount` keys with
+ * `keystrokeDelayMs` between them: the time the typing is expected to take,
+ * plus the normal allowance. Slow typing is allowed to run for up to
+ * {@link MAX_TYPING_DURATION_MS} on its own, so it cannot share the flat
+ * default.
+ */
+export function typingActionTimeoutMs(
+  keystrokeCount: number,
+  keystrokeDelayMs: number | undefined,
+): number {
+  const expectedTypingMs = Math.round(
+    keystrokeCount * Math.max(keystrokeDelayMs ?? 0, 2) * TYPING_OVERHEAD_FACTOR,
+  );
+  return DEFAULT_ACTION_TIMEOUT_MS + expectedTypingMs;
+}
+
 /** Maps short modifier names to Puppeteer KeyInput values. */
 export const MODIFIER_KEY_MAP: Record<string, KeyInput> = {
   ctrl: "Control" as KeyInput,
@@ -257,10 +283,13 @@ async function waitForDocumentLoaded(
  * Run an action, then wait for any navigation it triggered, or fall back to a
  * brief settle pause.
  *
- * The action always runs to completion, however long it takes (slow typing,
- * key sequences, drags), unless a JavaScript dialog (alert, confirm, prompt,
- * beforeunload) opens. A dialog blocks the action's promise indefinitely, so
- * in that case this returns early and the caller surfaces `pending_dialog`.
+ * The action is never cut short for being slower than the navigation
+ * detection window (slow typing, key sequences, drags). It stops being waited
+ * for in two cases only. A JavaScript dialog (alert, confirm, prompt,
+ * beforeunload) blocks the action's promise indefinitely, so this returns
+ * early and the caller surfaces `pending_dialog`. And an action still running
+ * after `actionTimeoutMs` is treated as stuck: this throws a `TIMEOUT` error
+ * rather than holding the tool call open with no explanation.
  *
  * Once the action has finished, a `framenavigated` event seen at any point
  * since the action started, or within `detectionWindowMs` after it finished,
@@ -271,7 +300,12 @@ async function waitForDocumentLoaded(
 export async function waitForPossibleNavigation(
   page: Page,
   action: () => Promise<void>,
-  { detectionWindowMs = 500, loadTimeoutMs = 10000, settleMs = 50 } = {},
+  {
+    detectionWindowMs = 500,
+    loadTimeoutMs = 10000,
+    settleMs = 50,
+    actionTimeoutMs = DEFAULT_ACTION_TIMEOUT_MS,
+  } = {},
 ): Promise<void> {
   let navigationDetected = false;
   let notifyNavigation: () => void = () => {};
@@ -308,11 +342,32 @@ export async function waitForPossibleNavigation(
   page.on("dialog", dialogHandler);
 
   try {
-    // Race the action against a dialog only. There is no timeout here: an
-    // action that outlasts the detection window must still finish before we
-    // render (#323).
+    // The action is not raced against the detection window: one that outlasts
+    // it must still finish before we render (#323). It is raced against a
+    // dialog, and against a much longer bound that only a stuck action reaches.
     const actionPromise = action();
-    await Promise.race([actionPromise, dialogPromise]);
+    let actionTimedOut = false;
+    await Promise.race([
+      actionPromise,
+      dialogPromise,
+      sleep(actionTimeoutMs).then(() => {
+        actionTimedOut = true;
+      }),
+    ]);
+
+    if (actionTimedOut && !dialogDetected) {
+      // The action is still pending and may yet settle either way; nothing is
+      // listening any more, so keep a late rejection from going unhandled.
+      actionPromise.catch(() => {
+        logger.debug("Timed-out action promise rejected after the tool returned");
+      });
+      const timeoutSeconds = Math.round(actionTimeoutMs / 1000);
+      throw new CharlotteError(
+        CharlotteErrorCode.TIMEOUT,
+        `The action did not finish within ${timeoutSeconds} seconds.`,
+        "The page may be busy or unresponsive, and the action may still take effect. Call charlotte_observe to see the current state before retrying.",
+      );
+    }
 
     if (dialogDetected) {
       // Dialog is blocking the action. Don't await actionPromise — it will

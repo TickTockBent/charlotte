@@ -22,6 +22,7 @@ import {
   hoverElementByBackendNodeId,
   dragElementToElement,
   typeIntoElement,
+  typingActionTimeoutMs,
   selectOptionByBackendNodeId,
   submitFormByBackendNodeId,
   setFileInputFiles,
@@ -253,16 +254,19 @@ const typeTool = defineTool({
 
       // press_enter can submit a form (navigation) or trigger a JS dialog from
       // a keydown/submit handler — guard against the dialog blocking forever (#182).
-      await waitForPossibleNavigation(resolved.page, () =>
-        typeIntoElement(
-          resolved.page,
-          resolved.backendNodeId,
-          text,
-          shouldClearFirst,
-          shouldPressEnter,
-          delayMs,
-          session,
-        ),
+      await waitForPossibleNavigation(
+        resolved.page,
+        () =>
+          typeIntoElement(
+            resolved.page,
+            resolved.backendNodeId,
+            text,
+            shouldClearFirst,
+            shouldPressEnter,
+            delayMs,
+            session,
+          ),
+        { actionTimeoutMs: typingActionTimeoutMs(text.length, delayMs) },
       );
 
       const representation = await renderAfterAction(deps);
@@ -683,38 +687,45 @@ const keyTool = defineTool({
       // Enter (and other keys) on a focused form can submit/navigate or fire a
       // dialog from a keydown handler — guard so the dispatch can't block on a
       // dialog forever (#182).
-      await waitForPossibleNavigation(page, async () => {
-        if (key) {
-          // Single key with optional modifiers
-          logger.info("Pressing key", { key, modifiers, element_id });
+      const keySequenceWaitOptions = {
+        actionTimeoutMs: typingActionTimeoutMs(keys?.length ?? 1, delay),
+      };
+      await waitForPossibleNavigation(
+        page,
+        async () => {
+          if (key) {
+            // Single key with optional modifiers
+            logger.info("Pressing key", { key, modifiers, element_id });
 
-          const activeModifiers = modifiers ?? [];
-          for (const modifier of activeModifiers) {
-            const modifierKey = MODIFIER_KEY_MAP[modifier];
-            await page.keyboard.down(modifierKey as KeyInput);
-          }
-
-          try {
-            await page.keyboard.press(key as KeyInput);
-          } finally {
-            for (const modifier of [...activeModifiers].reverse()) {
+            const activeModifiers = modifiers ?? [];
+            for (const modifier of activeModifiers) {
               const modifierKey = MODIFIER_KEY_MAP[modifier];
-              await page.keyboard.up(modifierKey as KeyInput);
+              await page.keyboard.down(modifierKey as KeyInput);
             }
-          }
-        } else if (keys) {
-          // Key sequence
-          logger.info("Pressing key sequence", { keys, element_id, delay });
 
-          const delayMs = delay ?? 0;
-          for (let i = 0; i < keys.length; i++) {
-            await page.keyboard.press(keys[i] as KeyInput);
-            if (delayMs > 0 && i < keys.length - 1) {
-              await new Promise((resolve) => setTimeout(resolve, delayMs));
+            try {
+              await page.keyboard.press(key as KeyInput);
+            } finally {
+              for (const modifier of [...activeModifiers].reverse()) {
+                const modifierKey = MODIFIER_KEY_MAP[modifier];
+                await page.keyboard.up(modifierKey as KeyInput);
+              }
+            }
+          } else if (keys) {
+            // Key sequence
+            logger.info("Pressing key sequence", { keys, element_id, delay });
+
+            const delayMs = delay ?? 0;
+            for (let i = 0; i < keys.length; i++) {
+              await page.keyboard.press(keys[i] as KeyInput);
+              if (delayMs > 0 && i < keys.length - 1) {
+                await new Promise((resolve) => setTimeout(resolve, delayMs));
+              }
             }
           }
-        }
-      });
+        },
+        keySequenceWaitOptions,
+      );
 
       const representation = await renderAfterAction(deps);
       return formatPageResponse(representation, {
@@ -964,16 +975,19 @@ async function fillOneField(deps: SessionContext, field: ResolvedFillField): Pro
     case "textarea":
     case "date_input":
     case "color_input":
-      await waitForPossibleNavigation(field.page, () =>
-        typeIntoElement(
-          field.page,
-          field.backendNodeId,
-          field.value,
-          true,
-          false,
-          undefined,
-          fieldSession,
-        ),
+      await waitForPossibleNavigation(
+        field.page,
+        () =>
+          typeIntoElement(
+            field.page,
+            field.backendNodeId,
+            field.value,
+            true,
+            false,
+            undefined,
+            fieldSession,
+          ),
+        { actionTimeoutMs: typingActionTimeoutMs(field.value.length, undefined) },
       );
       break;
     case "select":

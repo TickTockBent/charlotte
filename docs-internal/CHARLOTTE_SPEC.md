@@ -961,6 +961,7 @@ Default viewport: 1440x900 (desktop preset).
 | `EVALUATION_ERROR` | JavaScript evaluation failed |
 | `SESSION_ERROR` | Browser session issue (not connected, tab not found, etc.) |
 | `SNAPSHOT_EXPIRED` | Requested snapshot has been evicted from the ring buffer |
+| `DIALOG_BLOCKING` | The tool needs the page to respond and a JavaScript dialog is open on it; handle the dialog with `charlotte_dialog` (or navigate away), then retry |
 
 ### Error Response Format
 

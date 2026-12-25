@@ -333,6 +333,7 @@ const observeTool = defineTool({
 
 const findTool = defineTool({
   name: "charlotte_find",
+  blockedByDialog: true,
   description:
     "Search for elements matching criteria. Filters interactive elements by text, role, type, or spatial proximity. Use the selector parameter to find DOM elements by CSS selector — this reaches elements not in the accessibility tree (custom widgets, non-semantic divs). Selector results return Charlotte element IDs usable with click, hover, drag, etc.",
   inputSchema: {
@@ -537,6 +538,7 @@ const findTool = defineTool({
 
 const screenshotTool = defineTool({
   name: "charlotte_screenshot",
+  blockedByDialog: true,
   description:
     "Capture a visual screenshot. Fallback for when structured representation isn't sufficient (complex visualizations, canvas elements, images). Use save: true to persist as a file artifact that can be referenced later.",
   inputSchema: {

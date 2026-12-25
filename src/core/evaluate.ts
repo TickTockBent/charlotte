@@ -15,6 +15,7 @@ const DEFAULT_MAX_EVALUATE_BYTES = 256_000;
 
 const evaluateTool = defineTool({
   name: "charlotte_evaluate",
+  blockedByDialog: true,
   description:
     "Execute JavaScript in page context. Supports single expressions and multi-statement code. Returns the completion value of the last expression-statement.",
   inputSchema: {

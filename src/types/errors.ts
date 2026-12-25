@@ -9,6 +9,11 @@ export enum CharlotteErrorCode {
   INVALID_ARGUMENT = "INVALID_ARGUMENT",
   /** Outbound navigation refused by the SSRF guard (slice 2, D14). */
   NAVIGATION_BLOCKED = "NAVIGATION_BLOCKED",
+  /**
+   * The tool needs the page to respond, and the page is stopped behind an
+   * open JavaScript dialog (alert, confirm, prompt, beforeunload).
+   */
+  DIALOG_BLOCKING = "DIALOG_BLOCKING",
 }
 
 export class CharlotteError extends Error {

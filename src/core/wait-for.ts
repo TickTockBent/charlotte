@@ -23,6 +23,7 @@ import {
 // ─── charlotte_wait_for ───
 const waitForTool = defineTool({
   name: "charlotte_wait_for",
+  blockedByDialog: true,
   description:
     "Wait for a condition to be met on the page. Returns page representation when the condition is satisfied, or a TIMEOUT error.",
   inputSchema: {

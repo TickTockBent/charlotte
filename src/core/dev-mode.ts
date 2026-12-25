@@ -145,6 +145,7 @@ function buildPersistentStyleScript(css: string): string {
 
 const devInjectTool = defineTool({
   name: "charlotte_dev_inject",
+  blockedByDialog: true,
   description:
     "Inject CSS or JavaScript into the current page for testing modifications without editing files. Returns the page representation with a delta showing changes.",
   inputSchema: {
@@ -213,6 +214,7 @@ const devInjectTool = defineTool({
 // ─── charlotte_dev_audit ───
 const devAuditTool = defineTool({
   name: "charlotte_dev_audit",
+  blockedByDialog: true,
   description:
     "Run accessibility and quality audits on the current page. Returns findings with severity levels and actionable recommendations.",
   inputSchema: {
